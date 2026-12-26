@@ -25,6 +25,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSessionService
 
 object PlayerHolder {
@@ -113,8 +114,8 @@ object State {
     fun isStop(c: SessionCommand) = c.customAction == STOP
 }
 
-class PlaybackService : MediaSessionService() {
-    private var session: MediaSession? = null
+class PlaybackService : MediaLibraryService() {
+    private var session: MediaLibrarySession? = null
     override fun onCreate() {
         super.onCreate()
         val open = android.app.PendingIntent.getActivity(
@@ -122,23 +123,14 @@ class PlaybackService : MediaSessionService() {
             android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT
         )
         val stopBtn = CommandButton.Builder().setDisplayName("Stop").setIconResId(R.drawable.ic_stop).setSessionCommand(State.stopCommand).build()
-        // Lock-screen / notification-shade controls (play/pause, previous, next, stop) come from this MediaSession.
-        val s = MediaSession.Builder(this, PlayerHolder.get(this)).setSessionActivity(open)
+        // Lock-screen / notification-shade / Android Auto controls come from this MediaLibrarySession.
+        val s = MediaLibrarySession.Builder(this, PlayerHolder.get(this), AutoLibrary(this)).setSessionActivity(open)
             .setCustomLayout(listOf(stopBtn))
-            .setCallback(object : MediaSession.Callback {
-                override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
-                    val cmds = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().add(State.stopCommand).build()
-                    return MediaSession.ConnectionResult.AcceptedResultBuilder(session).setAvailableSessionCommands(cmds).build()
-                }
-                override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo, customCommand: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
-                    if (State.isStop(customCommand)) session.player.stop()
-                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
-                }
-            }).build()
+            .build()
         session = s
         addSession(s) // without this the notification is never posted when the service is started by the app (no controller connected)
     }
-    override fun onGetSession(info: MediaSession.ControllerInfo) = session
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
     override fun onTaskRemoved(rootIntent: android.content.Intent?) {
         val p = PlayerHolder.get(this)
         if (!p.playWhenReady) stopSelf()

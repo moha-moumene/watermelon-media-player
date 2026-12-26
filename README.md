@@ -22,6 +22,9 @@ Turn on **Share** in Settings and the phone appears on your Wi-Fi as the media s
 
 You can also **cast** to a TV or DLNA speaker (📡): play on the phone, the renderer, or both.
 
+### 🚗 Android Auto
+Browse **Songs, Folders, Playlists, Favourite radio and Radio by country** from the car screen, with play/pause/next/previous. Because the app is not from the Play Store, enable it in Android Auto: open Android Auto settings, tap the **Version** line 10 times to unlock Developer settings, then turn on **Unknown sources**. (Experimental: not yet tested on a real car or the Desktop Head Unit.)
+
 ### 🎵 A complete player
 - Local library, **folders played as albums**, M3U playlists (create, reorder, import, export), ❤️ favourites
 - Equalizer with presets and bass boost, shuffle/repeat, sleep timer
