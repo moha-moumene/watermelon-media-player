@@ -55,6 +55,7 @@ object PlayerHolder {
         Eq.attach(c, player.audioSessionId)
         Boost.attach(player.audioSessionId)
         State.install(c, player)
+        CarFocus.install(c, player)
         return player
     }
 }
@@ -195,4 +196,54 @@ object Eq {
         get() = bass?.roundedStrength?.toInt() ?: 0
         set(v) { bass?.setStrength(v.toShort()); prefs.edit().putInt("bass", v).apply() }
     private fun save() { prefs.edit().putString("levels", levels().joinToString(",")).apply() }
+}
+
+
+/**
+ * In a car (Android Auto, Bluetooth A2DP, USB, car UI mode) the head unit only un-mutes/switches to the phone's audio
+ * when the media app really holds audio focus. With "ignore focus" ExoPlayer never requests it, so the timeline ran but
+ * the car stayed silent (the song then played on the phone speaker after disconnecting). While playing in a car we hold
+ * focus ourselves, but ignore every loss/duck callback and ask the system not to auto-duck us, so GPS voice and other
+ * apps still never pause or lower the music.
+ */
+object CarFocus {
+    private var req: android.media.AudioFocusRequest? = null
+    fun install(c: Context, p: ExoPlayer) {
+        val am = c.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val prefs = c.getSharedPreferences("wm", Context.MODE_PRIVATE)
+        val carTypes = setOf(
+            android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, android.media.AudioDeviceInfo.TYPE_USB_DEVICE,
+            android.media.AudioDeviceInfo.TYPE_USB_HEADSET, android.media.AudioDeviceInfo.TYPE_BUS, 26 /* BLE headset */
+        )
+        fun inCar(): Boolean {
+            val ui = (c.getSystemService(Context.UI_MODE_SERVICE) as? android.app.UiModeManager)?.currentModeType
+            if (ui == android.content.res.Configuration.UI_MODE_TYPE_CAR) return true
+            return am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.type in carTypes }
+        }
+        fun update() {
+            val want = p.playWhenReady && prefs.getBoolean("ignoreFocus", true) && inCar()
+            if (want && req == null) {
+                val r = android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC).build())
+                    .setWillPauseWhenDucked(true) // we are told instead of auto-ducked; we ignore it
+                    .setOnAudioFocusChangeListener { /* ignored on purpose */ }
+                    .build()
+                if (am.requestAudioFocus(r) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED || true) req = r
+            } else if (!want && req != null) {
+                am.abandonAudioFocusRequest(req!!); req = null
+            }
+        }
+        val h = Handler(Looper.getMainLooper())
+        p.addListener(object : Player.Listener {
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = update()
+            override fun onIsPlayingChanged(isPlaying: Boolean) = update()
+        })
+        am.registerAudioDeviceCallback(object : android.media.AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(d: Array<out android.media.AudioDeviceInfo>?) = update()
+            override fun onAudioDevicesRemoved(d: Array<out android.media.AudioDeviceInfo>?) = update()
+        }, h)
+        update()
+    }
 }
