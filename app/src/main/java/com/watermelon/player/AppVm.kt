@@ -84,6 +84,8 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     private val listener = object : Player.Listener {
         override fun onIsPlayingChanged(p: Boolean) { isPlaying = p }
         override fun onPlayWhenReadyChanged(ready: Boolean, reason: Int) {
+            // Safety net: the phone must never stay muted unless we are really casting to a DLNA-only renderer.
+            if (casting == null && player.volume == 0f) player.volume = 1f
             val r = casting ?: return
             viewModelScope.launch { runCatching { if (ready) Dlna.play(r) else Dlna.pause(r) } }
         }
@@ -97,6 +99,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
 
     init {
         player.addListener(listener)
+        player.volume = 1f // a previous cast session (DLNA only) may have left the shared player muted
         syncRadioShare()
         shuffle = player.shuffleModeEnabled; repeat = player.repeatMode; isPlaying = player.isPlaying
         current = player.currentMediaItem?.let(::songOf); loadBoost()
@@ -321,7 +324,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
                 }
                 Dlna.cast(r, url.first, s.title, s.artist, url.second)
                 if (!player.playWhenReady) Dlna.pause(r)
-            } catch (e: Exception) { message = "Cast failed: ${e.message}" }
+            } catch (e: Exception) { message = "Cast failed: ${e.message}"; casting = null; applyOutput() }
         }
     }
 }

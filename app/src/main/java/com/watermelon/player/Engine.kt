@@ -142,9 +142,17 @@ class PlaybackService : MediaLibraryService() {
 object Boost {
     val steps = listOf(0, 3, 6, 9)
     private var le: android.media.audiofx.LoudnessEnhancer? = null
-    fun attach(session: Int) { le = try { android.media.audiofx.LoudnessEnhancer(session) } catch (_: Exception) { null } }
-    val available get() = le != null
-    fun set(db: Int) { try { le?.apply { setTargetGain(db * 100); enabled = db > 0 } } catch (_: Exception) {} }
+    private var session = 0
+    /** The effect is only created when the user actually picks a boost, so it can never affect normal playback. */
+    fun attach(s: Int) { session = s }
+    val available get() = session != 0
+    fun set(db: Int) {
+        try {
+            if (db > 0 && le == null) le = android.media.audiofx.LoudnessEnhancer(session)
+            le?.apply { setTargetGain(db * 100); enabled = db > 0 }
+            if (db == 0) { le?.release(); le = null }
+        } catch (_: Exception) { le = null }
+    }
 }
 
 object Eq {
