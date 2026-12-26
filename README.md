@@ -2,21 +2,40 @@
 
 **It is a media player as free as you want Palestine to be.** 🇵🇸
 
-A light, ad-free Android music and internet-radio player (Kotlin, Jetpack Compose, Media3 ExoPlayer).
+A light, ad-free Android music player with **internet radio** that **turns your phone into a LAN media station**.
+Built with Kotlin, Jetpack Compose and Media3 ExoPlayer. No accounts, no tracking, no ads.
 
-## Features
-- Local music: songs, folders (play a folder as an album), M3U playlists, ❤️ favourites, equalizer + bass boost, shuffle/repeat, sleep timer
-- 📻 Internet radio (radio-browser.info): pick favourite countries (France, North Africa, Western Europe, USA and more), favourite stations, several bitrates per station (lighter one by default)
-- 🔊 Manual volume boost (+3/+6/+9 dB, remembered per station) for quiet streams
-- Lock-screen and notification-shade controls, background playback, remembers your last song, queue, position and station
-- Gapless playback; other apps and GPS voice never pause or lower your music (optional)
-- DLNA: cast to TVs/speakers, and share the library, favourite radio and a live "Now playing" stream as the media server **"Watermelon station"**
-- Three looks: Classic Slice+, Juicy dark, Car mode
+## ✨ What makes it different
 
-## Install
-Download the APK from the [Releases](../../releases) page, open it on the phone and allow "install unknown apps".
-(Debug-signed build, Android 8.0+.)
+### 📻 Internet radio, built in
+- Thousands of stations from the community directory [radio-browser.info](https://www.radio-browser.info/)
+- **Favourite countries**: pick any countries, or quick-add groups (France, North Africa, Western Europe, USA, Americas)
+- **Favourite stations** (♥) in one tap
+- **Bitrate choice**: stations with several streams get one chip per bitrate. A lighter stream is the default to save data and battery; switch up any time (remembered per station)
+- 🔊 **Manual volume boost** (+3 / +6 / +9 dB, remembered per station) for stations that are too quiet. Never automatic
 
-## Build
-JDK 17 and Android SDK 34, then `./gradlew assembleDebug`. APK: `app/build/outputs/apk/debug/`.
-Create `local.properties` with `sdk.dir=/path/to/Android/sdk` if Android Studio did not.
+### 📡 Your phone as a LAN media station (DLNA / UPnP)
+Turn on **Share** in Settings and the phone appears on your Wi-Fi as the media server **"Watermelon station"**, visible to TVs, speakers, VLC, Kodi, BubbleUPnP and other DLNA clients. It serves:
+- your **whole music library**, favourites and folders
+- your **favourite radio stations** (relayed by the phone, so even HTTPS streams work on simple renderers)
+- a **live "Now playing" feed**: one continuous AAC stream of whatever the phone is playing right now (songs or radio), switching automatically at each track or station change, like your own radio station
+
+You can also **cast** to a TV or DLNA speaker (📡): play on the phone, the renderer, or both.
+
+### 🎵 A complete player
+- Local library, **folders played as albums**, M3U playlists (create, reorder, import, export), ❤️ favourites
+- Equalizer with presets and bass boost, shuffle/repeat, sleep timer
+- **Lock-screen and notification-shade controls** (play/pause/next/previous/stop), also for radio
+- **Remembers where you were**: last song, queue, position, station, countries and settings (restored paused)
+- Gapless playback; optional "keep music at full volume" so other apps and GPS voice never pause or lower your music
+- Light on battery and memory
+- **Three looks**: Classic Slice+, Juicy dark, Car mode (big controls)
+
+## 📥 Install
+Download the APK from [Releases](../../releases), open it on the phone and allow "install unknown apps". Android 8.0+. The build is debug-signed.
+
+## 🧪 Honest status
+Tested on an Android emulator and used as a daily build, but some things are **experimental** because they need real hardware and networks: casting to real TVs/speakers, discovery of "Watermelon station" by other devices (depends on your router allowing multicast), the live "Now playing" stream across long sessions (expect a few seconds of delay and short gaps at track changes), and some radio streams through the relay. Please open an issue if something misbehaves.
+
+## 🔧 Build
+JDK 17 and Android SDK 34, then `./gradlew assembleDebug` (APK in `app/build/outputs/apk/debug/`). Create `local.properties` with `sdk.dir=/path/to/Android/sdk` if Android Studio did not.
