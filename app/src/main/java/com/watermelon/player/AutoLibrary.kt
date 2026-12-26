@@ -52,14 +52,32 @@ class AutoLibrary(private val ctx: Context) : MediaLibrarySession.Callback {
         .ifEmpty { listOf(java.util.Locale.getDefault().country.ifEmpty { "US" }) }
 
     private fun childrenOf(id: String): List<MediaItem> = when {
-        id == "root" -> listOf(folder("songs", "🎵 Songs"), folder("folders", "📁 Folders"), folder("lists", "📃 Playlists"),
-            folder("radiofav", "❤️ Favourite radio"), folder("radiocc", "📻 Radio by country"))
+        // Same four tabs as the phone app: Songs, Folders, Lists, Radio.
+        id == "root" -> listOf(folder("songs", "🎵 Songs"), folder("folders", "📁 Folders"), folder("lists", "📃 Lists"), folder("radio", "📻 Radio"))
         id == "songs" -> songs().map(::songItem)
         id == "folders" -> folders().mapIndexed { i, f -> folder("f:$i", f.first.substringAfterLast('/'), "${f.second.size} songs") }
         id.startsWith("f:") -> folders().getOrNull(id.substring(2).toIntOrNull() ?: -1)?.second?.map(::songItem) ?: emptyList()
-        id == "lists" -> PlaylistStore(ctx).names().map { folder("pl:$it", it) }
+        id == "lists" -> listOf(folder("favsongs", "❤️ Favourite songs")) + PlaylistStore(ctx).names().map { folder("pl:$it", it) }
+        id == "favsongs" -> { val f = prefs.getStringSet("favs", emptySet()) ?: emptySet(); songs().filter { it.key in f }.map(::songItem) }
+        id == "radio" -> listOf(folder("radiofav", "❤️ Favourite stations")) + favCountries().map { folder("cc:$it", "${Radio.flag(it)} ${Radio.countryName(it)}") }
         id.startsWith("pl:") -> PlaylistStore(ctx).read(id.substring(3)).let { e -> M3u.resolve(e, songs()).filterNotNull().map(::songItem) }
-        id == "radiofav" -> { Share.radio = emptyList(); Share.ensure(ctx); Share.radio.map { (n, u) -> stationItem(n, u, "favourite") } }
+        id == "radiofav" -> {
+            Share.radio = emptyList(); Share.ensure(ctx)
+            val have = Share.radio.toMutableList()
+            // Favourites saved before their stream addresses were stored: look them up in the favourite countries' lists.
+            val missing = (prefs.getStringSet("radioFavs", emptySet()) ?: emptySet()) - have.map { it.first }.toSet()
+            if (missing.isNotEmpty()) {
+                for (cc in favCountries()) {
+                    val sts = runCatching { stationCache.getOrPut(cc) { Radio.fetch(cc) } }.getOrDefault(emptyList())
+                    sts.filter { it.name in missing && have.none { h -> h.first == it.name } }.forEach { have += it.name to it.variants[it.defaultIndex].url }
+                }
+                if (have.size > Share.radio.size) {
+                    Share.radio = have
+                    prefs.edit().putString("radioFavUrls", have.joinToString("\n") { it.first + "\t" + it.second }).apply()
+                }
+            }
+            have.map { (n, u) -> stationItem(n, u, "favourite") }
+        }
         id == "radiocc" -> favCountries().map { folder("cc:$it", "${Radio.flag(it)} ${Radio.countryName(it)}") }
         id.startsWith("cc:") -> {
             val cc = id.substring(3)
@@ -82,12 +100,20 @@ class AutoLibrary(private val ctx: Context) : MediaLibrarySession.Callback {
     }
 
     override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
-        val cmds = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon().add(State.stopCommand).build()
+        val cmds = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon().add(State.stopCommand)
+            .add(State.shuffleCommand).add(State.repeatCommand).add(State.boostCommand).build()
         return MediaSession.ConnectionResult.AcceptedResultBuilder(session).setAvailableSessionCommands(cmds).build()
     }
 
     override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo, customCommand: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
-        if (State.isStop(customCommand)) session.player.stop()
+        val p = session.player
+        when (customCommand.customAction) {
+            "WM_STOP" -> p.stop()
+            "WM_SHUFFLE" -> p.shuffleModeEnabled = !p.shuffleModeEnabled
+            "WM_REPEAT" -> p.repeatMode = when (p.repeatMode) { androidx.media3.common.Player.REPEAT_MODE_OFF -> androidx.media3.common.Player.REPEAT_MODE_ALL
+                androidx.media3.common.Player.REPEAT_MODE_ALL -> androidx.media3.common.Player.REPEAT_MODE_ONE; else -> androidx.media3.common.Player.REPEAT_MODE_OFF }
+            "WM_BOOST" -> (p as? androidx.media3.exoplayer.ExoPlayer)?.let { Layout.cycleBoost(ctx, it) }
+        }
         return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
     }
 

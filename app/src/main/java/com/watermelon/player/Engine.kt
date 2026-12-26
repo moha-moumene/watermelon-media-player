@@ -132,6 +132,9 @@ object State {
         } catch (_: Exception) {}
     }
     val stopCommand = SessionCommand(STOP, Bundle.EMPTY)
+    val shuffleCommand = SessionCommand("WM_SHUFFLE", Bundle.EMPTY)
+    val repeatCommand = SessionCommand("WM_REPEAT", Bundle.EMPTY)
+    val boostCommand = SessionCommand("WM_BOOST", Bundle.EMPTY)
     fun isStop(c: SessionCommand) = c.customAction == STOP
 }
 
@@ -143,11 +146,17 @@ class PlaybackService : MediaLibraryService() {
             this, 0, android.content.Intent(this, MainActivity::class.java),
             android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT
         )
-        val stopBtn = CommandButton.Builder().setDisplayName("Stop").setIconResId(R.drawable.ic_stop).setSessionCommand(State.stopCommand).build()
+        val player = PlayerHolder.get(this)
         // Lock-screen / notification-shade / Android Auto controls come from this MediaLibrarySession.
-        val s = MediaLibrarySession.Builder(this, PlayerHolder.get(this), AutoLibrary(this)).setSessionActivity(open)
-            .setCustomLayout(listOf(stopBtn))
+        val s = MediaLibrarySession.Builder(this, player, AutoLibrary(this)).setSessionActivity(open)
+            .setCustomLayout(Layout.build(this, player))
             .build()
+        player.addListener(object : androidx.media3.common.Player.Listener {
+            override fun onShuffleModeEnabledChanged(e: Boolean) { s.setCustomLayout(Layout.build(this@PlaybackService, player)) }
+            override fun onRepeatModeChanged(m: Int) { s.setCustomLayout(Layout.build(this@PlaybackService, player)) }
+            override fun onMediaItemTransition(m: androidx.media3.common.MediaItem?, r: Int) { s.setCustomLayout(Layout.build(this@PlaybackService, player)) }
+        })
+        Layout.onChange = { s.setCustomLayout(Layout.build(this, player)) }
         session = s
         addSession(s) // without this the notification is never posted when the service is started by the app (no controller connected)
     }
@@ -241,7 +250,12 @@ object CarFocus {
             if (ui == android.content.res.Configuration.UI_MODE_TYPE_CAR) return true
             return am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.type in carTypes }
         }
+        var wasInCar = inCar()
         fun update() {
+            val nowInCar = inCar()
+            // Android Auto / car audio went away while playing: pause instead of suddenly blasting from the phone speaker.
+            if (wasInCar && !nowInCar && p.playWhenReady && prefs.getBoolean("pauseOnDisconnect", true)) p.pause()
+            wasInCar = nowInCar
             val want = p.playWhenReady && prefs.getBoolean("ignoreFocus", true) && inCar()
             if (want && req == null) {
                 val r = android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
@@ -266,5 +280,32 @@ object CarFocus {
             override fun onAudioDevicesRemoved(d: Array<out android.media.AudioDeviceInfo>?) = update()
         }, h)
         update()
+    }
+}
+
+
+/** The car's "settings": extra buttons on the Android Auto / notification player (shuffle, repeat, volume boost, stop). */
+object Layout {
+    @Volatile var onChange: (() -> Unit)? = null
+    private fun boostKey(p: androidx.media3.exoplayer.ExoPlayer): String {
+        val id = p.currentMediaItem?.mediaId ?: ""
+        return if (id.startsWith("radio:")) "boost:" + id.substringAfter("radio:").substringBefore('|') else "boost:songs"
+    }
+    fun boostNow(c: Context, p: androidx.media3.exoplayer.ExoPlayer) = c.getSharedPreferences("wm", Context.MODE_PRIVATE).getInt(boostKey(p), 0)
+    fun cycleBoost(c: Context, p: androidx.media3.exoplayer.ExoPlayer) {
+        val cur = boostNow(c, p)
+        val next = Boost.steps[(Boost.steps.indexOf(cur).coerceAtLeast(0) + 1) % Boost.steps.size]
+        c.getSharedPreferences("wm", Context.MODE_PRIVATE).edit().putInt(boostKey(p), next).apply()
+        Boost.set(next); onChange?.invoke()
+    }
+    fun build(c: Context, p: androidx.media3.exoplayer.ExoPlayer): List<CommandButton> {
+        val rep = when (p.repeatMode) { androidx.media3.common.Player.REPEAT_MODE_ALL -> "all"; androidx.media3.common.Player.REPEAT_MODE_ONE -> "one"; else -> "off" }
+        val b = boostNow(c, p)
+        return listOf(
+            CommandButton.Builder().setDisplayName("Shuffle: " + if (p.shuffleModeEnabled) "on" else "off").setIconResId(R.drawable.ic_shuffle).setSessionCommand(State.shuffleCommand).build(),
+            CommandButton.Builder().setDisplayName("Repeat: $rep").setIconResId(R.drawable.ic_repeat).setSessionCommand(State.repeatCommand).build(),
+            CommandButton.Builder().setDisplayName("Volume boost: " + if (b == 0) "off" else "+$b dB").setIconResId(R.drawable.ic_boost).setSessionCommand(State.boostCommand).build(),
+            CommandButton.Builder().setDisplayName("Stop").setIconResId(R.drawable.ic_stop).setSessionCommand(State.stopCommand).build()
+        )
     }
 }
