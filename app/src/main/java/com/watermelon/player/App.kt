@@ -1,0 +1,634 @@
+package com.watermelon.player
+
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.media3.common.Player
+import android.content.Intent
+import android.net.Uri
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.delay
+
+private fun fmt(ms: Long): String { val s = ms / 1000; return "%d:%02d".format(s / 60, s % 60) }
+
+@Composable
+fun WatermelonApp(vm: AppVm, requestAccess: () -> Unit) {
+    var tab by rememberSaveable { mutableIntStateOf(vm.lastTab) }
+    LaunchedEffect(tab) { vm.saveTab(tab) }
+    var openPl by rememberSaveable { mutableStateOf<String?>(null) }
+    var showNow by rememberSaveable { mutableStateOf(false) }
+    var addTarget by remember { mutableStateOf<List<Song>?>(null) }
+    var showSettings by remember { mutableStateOf(false) }
+    var showBoost by remember { mutableStateOf(false) }
+    var openFolder by rememberSaveable { mutableStateOf<String?>(null) }
+    val snack = remember { SnackbarHostState() }
+    LaunchedEffect(vm.message) { vm.message?.let { snack.showSnackbar(it); vm.message = null } }
+    BackHandler(showNow || openPl != null || openFolder != null || tab >= 4) { if (showNow) showNow = false else if (openPl != null) openPl = null else if (openFolder != null) openFolder = null else tab = 0 }
+
+    Surface(Modifier.fillMaxSize(), color = Cream, contentColor = Seed) { Box(Modifier.fillMaxSize()) {
+        // Soft, faded melon behind every screen; bars and cards are semi-transparent and slide over it.
+        Image(
+            painterResource(R.drawable.bg_melon), null,
+            Modifier.align(Alignment.Center).fillMaxWidth(0.95f).aspectRatio(1f).offset(x = 40.dp, y = 20.dp).rotate(-8f),
+            contentScale = androidx.compose.ui.layout.ContentScale.Fit, alpha = if (Pal.dark) 0.05f else 0.07f
+        )
+        Scaffold(
+            containerColor = Color.Transparent,
+            snackbarHost = { SnackbarHost(snack) },
+            topBar = {
+                Row(
+                    Modifier.fillMaxWidth().background(MelonRed.copy(alpha = 0.93f)).statusBarsPadding().padding(horizontal = 12.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Image(painterResource(R.drawable.ic_watermelon), null, Modifier.size(26.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Watermelon", color = Color.White, fontWeight = FontWeight.Black, fontSize = 17.sp)
+                    if (vm.style != UiStyle.CAR) Text(" Media Player", color = Color(0xFFFFD6DB), fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp))
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = { tab = 4; openPl = null; openFolder = null }, contentPadding = PaddingValues(2.dp), modifier = Modifier.defaultMinSize(minWidth = 36.dp, minHeight = 36.dp)) { Text("❤️", fontSize = 17.sp) }
+                    TextButton(onClick = { tab = 5; openPl = null; openFolder = null }, contentPadding = PaddingValues(2.dp), modifier = Modifier.defaultMinSize(minWidth = 36.dp, minHeight = 36.dp)) { Text("🎚️", fontSize = 17.sp) }
+                    TextButton(onClick = { showSettings = true }, contentPadding = PaddingValues(2.dp), modifier = Modifier.defaultMinSize(minWidth = 36.dp, minHeight = 36.dp)) { Text("⚙️", fontSize = 17.sp) }
+                }
+            },
+            bottomBar = {
+                Column {
+                    vm.current?.let { MiniPlayer(vm, { showBoost = true }) { showNow = true } }
+                    NavigationBar(Modifier.height(if (vm.style == UiStyle.CAR) 70.dp else 54.dp), containerColor = Surf.copy(alpha = 0.82f), tonalElevation = 0.dp) {
+                        listOf("🎵" to "Songs", "📁" to "Folders", "📃" to "Lists", "📻" to "Radio").forEachIndexed { i, (e, l) ->
+                            NavigationBarItem(
+                                selected = tab == i, onClick = { tab = i; openPl = null; openFolder = null },
+                                icon = { Text(e, fontSize = 17.sp) }, label = { Text(l, fontSize = 10.sp) }, alwaysShowLabel = true,
+                                colors = NavigationBarItemDefaults.colors(indicatorColor = PinkTint, selectedTextColor = MelonRed)
+                            )
+                        }
+                    }
+                }
+            }
+        ) { pad ->
+            Box(Modifier.padding(pad).fillMaxSize()) {
+                when (tab) {
+                    0 -> SongsTab(vm, vm.songs, true, requestAccess) { addTarget = listOf(it) }
+                    1 -> FoldersTab(vm, openFolder, { openFolder = it }, { addTarget = it }) { addTarget = listOf(it) }
+                    2 -> PlaylistsTab(vm, openPl, { openPl = it }) { addTarget = listOf(it) }
+                    3 -> RadioTab(vm)
+                    4 -> SongsTab(vm, vm.favSongs, false, requestAccess) { addTarget = listOf(it) }
+                    5 -> EqScreen()
+                }
+            }
+        }
+        if (showNow && vm.current != null) NowPlaying(vm, { showNow = false }) { addTarget = listOf(it) }
+    } }
+    if (showBoost) BoostDialog(vm) { showBoost = false }
+    if (!vm.setupDone) SetupDialog(vm)
+    if (showSettings) SettingsDialog(vm) { showSettings = false }
+    addTarget?.let { l -> AddToPlaylistDialog(vm, l) { addTarget = null } }
+}
+
+@Composable
+fun SongsTab(vm: AppVm, list: List<Song>, searchable: Boolean, requestAccess: () -> Unit, onAdd: (Song) -> Unit) {
+    var q by remember { mutableStateOf("") }
+    val shown = remember(list, q) { if (q.isBlank()) list else list.filter { it.title.contains(q, true) || it.artist.contains(q, true) } }
+    Column(Modifier.fillMaxSize()) {
+        if (searchable) OutlinedTextField(
+            q, { q = it }, Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), singleLine = true,
+            placeholder = { Text("🔍 Search songs", fontSize = 14.sp) }, shape = RoundedCornerShape(20.dp), textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp)
+        )
+        if (shown.isEmpty()) {
+            Column(Modifier.fillMaxSize().padding(32.dp), Arrangement.Center, Alignment.CenterHorizontally) {
+                Text(if (!searchable) "❤️" else "🍉", fontSize = 56.sp)
+                Text(
+                    when {
+                        !searchable -> "No favourites yet. Tap the heart next to a song!"
+                        !vm.loaded -> "Allow audio access to see your music."
+                        else -> "No songs found."
+                    }, color = Seed
+                )
+                if (!vm.loaded && searchable) Button(onClick = requestAccess, Modifier.padding(top = 12.dp)) { Text("Grant access") }
+            }
+        } else {
+            if (!searchable || q.isBlank()) Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { vm.play(shown, 0) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp), modifier = Modifier.height(32.dp)) { Text("▶ Play all", fontSize = 13.sp) }
+                OutlinedButton(onClick = { vm.player.shuffleModeEnabled = true; vm.play(shown, (shown.indices).random()) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp), modifier = Modifier.height(32.dp)) { Text("🔀 Shuffle", fontSize = 13.sp) }
+            }
+            LazyColumn(Modifier.fillMaxSize()) {
+                itemsIndexed(shown, key = { _, s -> s.key }) { i, s ->
+                    SongRow(vm, s, onPlay = { vm.play(shown, i) }, onAdd = { onAdd(s) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SongRow(vm: AppVm, s: Song, onPlay: () -> Unit, onAdd: () -> Unit, trailing: @Composable RowScope.() -> Unit = {}) {
+    var menu by remember { mutableStateOf(false) }
+    val playing = vm.current?.key == s.key
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onPlay).padding(horizontal = 6.dp, vertical = 1.dp).clip(RoundedCornerShape(14.dp)).background(if (playing) PinkTint else Color.Transparent).padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(if (playing) MelonRed else MintTint), Alignment.Center) {
+            Text(if (playing) "♪" else s.title.take(1).uppercase(), color = if (playing) Color.White else RindGreen, fontWeight = FontWeight.Black, fontSize = 15.sp)
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(s.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            Text(s.artist + if (s.durationMs > 0) "  ·  ${fmt(s.durationMs)}" else "", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp, color = Muted)
+        }
+        trailing()
+        TextButton(onClick = { vm.toggleFav(s) }, contentPadding = PaddingValues(4.dp), modifier = Modifier.defaultMinSize(minWidth = 34.dp, minHeight = 34.dp)) {
+            Text(if (vm.isFav(s)) "❤️" else "🤍", fontSize = 17.sp)
+        }
+        Box {
+            TextButton(onClick = { menu = true }, contentPadding = PaddingValues(4.dp), modifier = Modifier.defaultMinSize(minWidth = 36.dp)) { Text("⋮", fontSize = 20.sp, color = Seed) }
+            DropdownMenu(menu, { menu = false }) {
+                DropdownMenuItem(text = { Text("Play next") }, onClick = { menu = false; vm.playNext(s) })
+                DropdownMenuItem(text = { Text("Add to playlist…") }, onClick = { menu = false; onAdd() })
+            }
+        }
+    }
+}
+
+@Composable
+fun MiniPlayer(vm: AppVm, onBoost: () -> Unit, expand: () -> Unit) {
+    val s = vm.current ?: return
+    val pad = PaddingValues(horizontal = 8.dp)
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 3.dp).shadow(3.dp, RoundedCornerShape(16.dp)).clip(RoundedCornerShape(16.dp)).background(Surf.copy(alpha = 0.9f)).clickable(onClick = expand).padding(horizontal = 10.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Image(painterResource(R.drawable.ic_watermelon), null, Modifier.size(28.dp))
+        Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+            Text(s.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            Text(if (vm.casting != null) "📡 ${vm.casting!!.name}" else s.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp, color = Muted)
+        }
+        if (vm.boostAvailable) TextButton(onClick = onBoost, contentPadding = pad, modifier = Modifier.defaultMinSize(minWidth = 36.dp)) {
+            Text(if (vm.boostDb > 0) "🔊+${vm.boostDb}" else "🔈", fontSize = if (vm.boostDb > 0) 12.sp else 17.sp, color = if (vm.boostDb > 0) MelonRed else Seed)
+        }
+        TextButton(onClick = vm::prev, contentPadding = pad, modifier = Modifier.defaultMinSize(minWidth = 36.dp)) { Text("⏮", fontSize = 17.sp) }
+        TextButton(onClick = vm::togglePlay, contentPadding = pad, modifier = Modifier.defaultMinSize(minWidth = 36.dp)) { Text(if (vm.playingNow) "⏸" else "▶️", fontSize = 19.sp) }
+        if (vm.isRadio) TextButton(onClick = vm::stop, contentPadding = pad, modifier = Modifier.defaultMinSize(minWidth = 36.dp)) { Text("⏹", fontSize = 17.sp) }
+        TextButton(onClick = vm::next, contentPadding = pad, modifier = Modifier.defaultMinSize(minWidth = 36.dp)) { Text("⏭", fontSize = 17.sp) }
+    }
+}
+
+@Composable
+fun NowPlaying(vm: AppVm, close: () -> Unit, onAdd: (Song) -> Unit) {
+    val s = vm.current ?: return
+    var pos by remember { mutableLongStateOf(0L) }
+    var dragging by remember { mutableStateOf<Float?>(null) }
+    var sleepDlg by remember { mutableStateOf(false) }
+    var castDlg by remember { mutableStateOf(false) }
+    var boostDlg by remember { mutableStateOf(false) }
+    LaunchedEffect(s) { while (true) { pos = vm.player.currentPosition; delay(400) } }
+    val dur = vm.player.duration.takeIf { it > 0 } ?: s.durationMs
+    val wob by rememberInfiniteTransition(label = "w").animateFloat(-6f, 6f, infiniteRepeatable(tween(600, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "r")
+    Surface(Modifier.fillMaxSize(), color = Cream) {
+        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = close) { Text("⌄ Back", color = Seed) }
+                Spacer(Modifier.weight(1f))
+                if (vm.sleepEndsAt > 0) Text("😴 ${((vm.sleepEndsAt - System.currentTimeMillis()) / 60000 + 1)} min", fontSize = 13.sp)
+            }
+            Spacer(Modifier.weight(1f))
+            Image(painterResource(R.drawable.ic_watermelon), null, Modifier.size(260.dp).rotate(if (vm.playingNow) wob else 0f))
+            Spacer(Modifier.weight(1f))
+            Text(s.title, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(s.artist, color = Muted)
+            vm.casting?.let { Text("📡 Playing on ${it.name}", color = RindGreen, fontWeight = FontWeight.SemiBold) }
+            run {
+                Slider(
+                    value = dragging ?: if (dur > 0) pos.toFloat() / dur else 0f, onValueChange = { dragging = it },
+                    onValueChangeFinished = { dragging?.let { vm.seekTo((it * dur).toLong()) }; dragging = null },
+                    colors = SliderDefaults.colors(thumbColor = MelonRed, activeTrackColor = MelonRed, inactiveTrackColor = PinkTint)
+                )
+                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+                    Text(fmt(((dragging ?: 0f) * dur).toLong().takeIf { dragging != null } ?: pos), fontSize = 12.sp); Text(fmt(maxOf(dur, 0)), fontSize = 12.sp)
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
+                ToggleBtn(if (vm.shuffle) "🔀" else "🔀", vm.shuffle, vm::toggleShuffle)
+                TextButton(onClick = vm::prev) { Text("⏮", fontSize = 30.sp) }
+                Box(Modifier.size(72.dp).clip(CircleShape).background(MelonRed).clickable(onClick = vm::togglePlay), Alignment.Center) {
+                    Text(if (vm.playingNow) "⏸" else "▶", fontSize = 30.sp, color = Color.White)
+                }
+                TextButton(onClick = vm::next) { Text("⏭", fontSize = 30.sp) }
+                ToggleBtn(if (vm.repeat == Player.REPEAT_MODE_ONE) "🔂" else "🔁", vm.repeat != Player.REPEAT_MODE_OFF, vm::cycleRepeat)
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), Arrangement.SpaceEvenly) {
+                ToggleBtn(if (vm.isFav(s)) "❤️" else "🤍", vm.isFav(s)) { vm.toggleFav(s) }
+                ToggleBtn("😴", vm.sleepEndsAt > 0) { sleepDlg = true }
+                ToggleBtn("📡", vm.casting != null) { castDlg = true; if (vm.casting == null) vm.scanRenderers() }
+                ToggleBtn("➕", false) { onAdd(s) }
+                if (vm.boostAvailable) ToggleBtn("🔊", vm.boostDb > 0) { boostDlg = true }
+            }
+        }
+    }
+    if (sleepDlg) AlertDialog(
+        onDismissRequest = { sleepDlg = false }, confirmButton = {},
+        title = { Text("😴 Sleep timer") },
+        text = { Column { listOf(15, 30, 45, 60, 0).forEach { m ->
+            TextButton(onClick = { vm.setSleep(m); sleepDlg = false }) { Text(if (m == 0) "Off" else "$m minutes") } } } }
+    )
+    if (boostDlg) BoostDialog(vm) { boostDlg = false }
+    if (castDlg) AlertDialog(
+        onDismissRequest = { castDlg = false }, confirmButton = { TextButton(onClick = { castDlg = false }) { Text("Close") } },
+        title = { Text("📡 Cast to DLNA / UPnP") },
+        text = { Column {
+            Text("Play on", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(Output.PHONE to "📱 Phone only", Output.DLNA to "📺 DLNA only", Output.BOTH to "📱+📺 Both").forEach { (m, l) ->
+                    FilterChip(selected = vm.outputMode == m, onClick = { vm.setOutput(m) }, label = { Text(l) })
+                }
+            }
+            if (vm.casting != null) TextButton(onClick = { vm.stopCasting(); castDlg = false }) { Text("📱 Back to this phone") }
+            if (vm.scanning) Row(verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp)); Text("Looking for renderers…") }
+            else if (vm.renderers.isEmpty()) Text("No players found. This list shows only DLNA players (TVs, speakers, receivers) on your Wi-Fi. Make sure they are on, then rescan.")
+            Text("Your phone's own server \"${Upnp.friendlyName}\" is not listed here: it appears in other devices' media-server lists (Settings → share).", fontSize = 11.sp)
+            vm.renderers.forEach { r -> TextButton(onClick = { vm.castTo(r); castDlg = false }) { Text("📺 ${r.name}") } }
+            if (!vm.scanning) TextButton(onClick = { vm.scanRenderers() }) { Text("↻ Refresh") }
+        } }
+    )
+}
+
+@Composable
+fun ToggleBtn(label: String, on: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.size(48.dp).clip(CircleShape).background(if (on) PinkTint else Color.Transparent).clickable(onClick = onClick),
+        Alignment.Center
+    ) { Text(label, fontSize = 22.sp) }
+}
+
+@Composable
+fun AddToPlaylistDialog(vm: AppVm, songs: List<Song>, dismiss: () -> Unit) {
+    var name by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        confirmButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
+        title = { Text(if (songs.size > 1) "Add ${songs.size} songs to playlist" else "Add to playlist") },
+        text = { Column {
+            vm.playlists.forEach { p -> TextButton(onClick = { vm.addAllToPlaylist(p, songs); dismiss() }) { Text("📃 $p") } }
+            OutlinedTextField(name, { name = it }, singleLine = true, label = { Text("New playlist name") })
+            TextButton(enabled = name.isNotBlank(), onClick = { vm.addAllToPlaylist(vm.createPlaylist(name), songs); dismiss() }) { Text("➕ Create and add") }
+        } }
+    )
+}
+
+@Composable
+fun PlaylistsTab(vm: AppVm, open: String?, setOpen: (String?) -> Unit, onAdd: (Song) -> Unit) {
+    var newDlg by remember { mutableStateOf(false) }
+    var name by remember { mutableStateOf("") }
+    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::importPlaylist) }
+    if (open != null && open in vm.playlists) { PlaylistDetail(vm, open, { setOpen(null) }, onAdd); return }
+    Column(Modifier.fillMaxSize().padding(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { newDlg = true }) { Text("➕ New") }
+            OutlinedButton(onClick = { importer.launch(arrayOf("*/*")) }) { Text("📥 Import M3U") }
+        }
+        if (vm.playlists.isEmpty()) Text("No playlists yet. Create one, or add songs from the ⋮ menu.", Modifier.padding(top = 24.dp))
+        LazyColumn {
+            itemsIndexed(vm.playlists) { _, p ->
+                Card(Modifier.fillMaxWidth().padding(top = 8.dp).clickable { setOpen(p) }, colors = CardDefaults.cardColors(containerColor = Surf.copy(alpha = 0.85f))) {
+                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("📃", fontSize = 24.sp); Spacer(Modifier.width(12.dp))
+                        Text(p, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        val n = remember(vm.plVersion, p) { vm.readPlaylist(p).size }
+                        Text("$n songs", color = Muted, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    }
+    if (newDlg) AlertDialog(
+        onDismissRequest = { newDlg = false },
+        title = { Text("New playlist") },
+        text = { OutlinedTextField(name, { name = it }, singleLine = true, label = { Text("Name") }) },
+        confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = { vm.createPlaylist(name); name = ""; newDlg = false }) { Text("Create") } },
+        dismissButton = { TextButton(onClick = { newDlg = false }) { Text("Cancel") } }
+    )
+}
+
+@Composable
+fun PlaylistDetail(vm: AppVm, name: String, back: () -> Unit, onAdd: (Song) -> Unit) {
+    val entries = remember(vm.plVersion, name) { vm.readPlaylist(name) }
+    val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/x-mpegurl")) { it?.let { u -> vm.exportPlaylist(name, u) } }
+    var confirmDel by remember { mutableStateOf(false) }
+    val playable = entries.mapNotNull { it.second }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = back) { Text("← ", color = Seed) }
+            Text(name, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(enabled = playable.isNotEmpty(), onClick = { vm.play(playable, 0) }) { Text("▶ Play") }
+            OutlinedButton(onClick = { exporter.launch("$name.m3u") }) { Text("📤 Export") }
+            OutlinedButton(onClick = { confirmDel = true }) { Text("🗑") }
+        }
+        if (entries.isEmpty()) Text("Empty. Add songs with ⋮ → Add to playlist.", Modifier.padding(16.dp))
+        LazyColumn {
+            itemsIndexed(entries) { i, (e, s) ->
+                if (s != null) SongRow(vm, s, onPlay = { vm.play(playable, playable.indexOf(s).coerceAtLeast(0)) }, onAdd = { onAdd(s) }) {
+                    TextButton(onClick = { vm.moveInPlaylist(name, i, -1) }, contentPadding = PaddingValues(2.dp), modifier = Modifier.defaultMinSize(28.dp)) { Text("▲", color = Seed) }
+                    TextButton(onClick = { vm.moveInPlaylist(name, i, 1) }, contentPadding = PaddingValues(2.dp), modifier = Modifier.defaultMinSize(28.dp)) { Text("▼", color = Seed) }
+                    TextButton(onClick = { vm.removeFromPlaylist(name, i) }, contentPadding = PaddingValues(2.dp), modifier = Modifier.defaultMinSize(28.dp)) { Text("✕", color = MelonRed) }
+                } else Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("❓ ${e.title ?: e.ref} (not on this device)", color = Muted, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    TextButton(onClick = { vm.removeFromPlaylist(name, i) }) { Text("✕", color = MelonRed) }
+                }
+            }
+        }
+    }
+    if (confirmDel) AlertDialog(
+        onDismissRequest = { confirmDel = false }, title = { Text("Delete \"$name\"?") },
+        confirmButton = { TextButton(onClick = { vm.deletePlaylist(name); confirmDel = false; back() }) { Text("Delete") } },
+        dismissButton = { TextButton(onClick = { confirmDel = false }) { Text("Cancel") } }
+    )
+}
+
+@Composable
+fun EqScreen() {
+    if (!Eq.available) { Box(Modifier.fillMaxSize(), Alignment.Center) { Text("😢 Equalizer is not supported on this device.") }; return }
+    var enabled by remember { mutableStateOf(Eq.enabled) }
+    val levels = remember { mutableStateListOf<Int>().apply { addAll(Eq.levels()) } }
+    var bass by remember { mutableIntStateOf(Eq.bassStrength) }
+    val presets = remember { Eq.presets() }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("🎚️ Equalizer", fontWeight = FontWeight.ExtraBold, fontSize = 20.sp, modifier = Modifier.weight(1f))
+            Switch(enabled, { enabled = it; Eq.enabled = it }, colors = SwitchDefaults.colors(checkedTrackColor = RindGreen))
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            presets.forEachIndexed { i, p ->
+                AssistChip(onClick = { Eq.usePreset(i); levels.clear(); levels.addAll(Eq.levels()) }, label = { Text(p) })
+            }
+        }
+        val min = Eq.minLevel.toFloat(); val max = Eq.maxLevel.toFloat()
+        for (b in 0 until Eq.bands) {
+            val hz = Eq.freqHz(b)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(if (hz >= 1000) "${hz / 1000} kHz" else "$hz Hz", Modifier.width(64.dp), fontSize = 13.sp)
+                Slider(
+                    levels[b].toFloat(), { levels[b] = it.toInt(); Eq.setLevel(b, it.toInt()) }, Modifier.weight(1f), valueRange = min..max, enabled = enabled,
+                    colors = SliderDefaults.colors(thumbColor = RindGreen, activeTrackColor = RindGreen, inactiveTrackColor = MintTint)
+                )
+                Text("%+.1f dB".format(levels[b] / 100f), Modifier.width(62.dp), fontSize = 12.sp)
+            }
+        }
+        if (Eq.bassAvailable) {
+            Text("🔊 Bass boost", fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
+            Slider(bass.toFloat(), { bass = it.toInt(); Eq.bassStrength = it.toInt() }, valueRange = 0f..1000f, enabled = enabled,
+                colors = SliderDefaults.colors(thumbColor = MelonRed, activeTrackColor = MelonRed, inactiveTrackColor = PinkTint))
+        }
+    }
+}
+
+
+@Composable
+fun FoldersTab(vm: AppVm, open: String?, setOpen: (String?) -> Unit, onAddAll: (List<Song>) -> Unit, onAdd: (Song) -> Unit) {
+    val folders = remember(vm.songs) { vm.folders() }
+    val songs = open?.let { o -> folders.firstOrNull { it.first == o }?.second }
+    if (open != null && songs != null) {
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { setOpen(null) }) { Text("←", color = Seed, fontSize = 20.sp) }
+                Column(Modifier.weight(1f)) {
+                    Text(open.substringAfterLast('/'), fontWeight = FontWeight.ExtraBold, fontSize = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${songs.size} songs · ${open}", fontSize = 11.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { vm.play(songs, 0) }) { Text("▶ Play folder") }
+                OutlinedButton(onClick = { vm.player.shuffleModeEnabled = true; vm.play(songs, songs.indices.random()) }) { Text("🔀") }
+                OutlinedButton(onClick = { onAddAll(songs) }) { Text("➕ Playlist") }
+            }
+            LazyColumn(Modifier.fillMaxSize()) {
+                itemsIndexed(songs, key = { _, s -> s.key }) { i, s -> SongRow(vm, s, onPlay = { vm.play(songs, i) }, onAdd = { onAdd(s) }) }
+            }
+        }
+        return
+    }
+    if (folders.isEmpty()) { Box(Modifier.fillMaxSize(), Alignment.Center) { Text("No folders with music found.") }; return }
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
+        itemsIndexed(folders, key = { _, f -> f.first }) { _, (path, list) ->
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Surf.copy(alpha = 0.85f)).clickable { setOpen(path) }.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(PinkTint), Alignment.Center) { Text("📁", fontSize = 22.sp) }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(path.substringAfterLast('/'), fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(path.substringBeforeLast('/', "").substringAfterLast('/'), fontSize = 11.sp, color = Muted, maxLines = 1)
+                }
+                Text("${list.size}", color = RindGreen, fontWeight = FontWeight.Black)
+            }
+        }
+    }
+}
+
+
+private fun batteryOk(ctx: android.content.Context) =
+    (ctx.getSystemService(android.content.Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(ctx.packageName)
+
+private fun askBattery(ctx: android.content.Context) {
+    try {
+        ctx.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}")))
+    } catch (_: Exception) {
+        runCatching { ctx.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+    }
+}
+
+@Composable
+fun SetupDialog(vm: AppVm) {
+    val ctx = LocalContext.current
+    var share by remember { mutableStateOf(true) }
+    AlertDialog(
+        onDismissRequest = {},
+        title = { Text("🍉 Keep the music going") },
+        text = { Column {
+            Text("To keep playing when the screen is off or the app is in the background, Android needs your OK to skip battery optimisation for this app.")
+            Spacer(Modifier.height(12.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Share my music on Wi-Fi", fontWeight = FontWeight.Bold)
+                    Text("Lets TVs, speakers and other DLNA/UPnP apps on your network browse and stream your library.", fontSize = 12.sp)
+                }
+                Switch(share, { share = it }, colors = SwitchDefaults.colors(checkedTrackColor = RindGreen))
+            }
+        } },
+        confirmButton = { TextButton(onClick = { vm.finishSetup(share); if (!batteryOk(ctx)) askBattery(ctx) }) { Text("Continue") } }
+    )
+}
+
+@Composable
+fun SettingsDialog(vm: AppVm, dismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    AlertDialog(
+        onDismissRequest = dismiss,
+        confirmButton = { TextButton(onClick = dismiss) { Text("Close") } },
+        title = { Text("⚙️ Settings") },
+        text = { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Background playback", fontWeight = FontWeight.Bold)
+                    Text(if (batteryOk(ctx)) "✅ Battery optimisation is off for this app" else "⚠️ Android may stop the music in the background", fontSize = 12.sp)
+                }
+                if (!batteryOk(ctx)) TextButton(onClick = { askBattery(ctx) }) { Text("Allow") }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Share music + favourite radio (DLNA)", fontWeight = FontWeight.Bold)
+                    Text(if (vm.sharing) "Server \"${Upnp.friendlyName}\": ${Upnp.status}" else "Off", fontSize = 12.sp)
+                }
+                Switch(vm.sharing, { vm.enableSharing(it) }, colors = SwitchDefaults.colors(checkedTrackColor = RindGreen))
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Keep music at full volume", fontWeight = FontWeight.Bold)
+                    Text(if (vm.ignoreFocus) "Other apps and GPS voice never pause or lower the music" else "Music pauses/ducks like a normal player", fontSize = 12.sp)
+                }
+                Switch(vm.ignoreFocus, { vm.updateIgnoreFocus(it) }, colors = SwitchDefaults.colors(checkedTrackColor = RindGreen))
+            }
+            var pickCountry by remember { mutableStateOf(false) }
+            TextButton(onClick = { pickCountry = true }, contentPadding = PaddingValues(0.dp)) {
+                Text("📻 Radio countries (${vm.favCountries.size}) ▸", fontWeight = FontWeight.Bold)
+            }
+            if (pickCountry) CountryPicker(vm) { pickCountry = false }
+            Text("Look & feel", fontWeight = FontWeight.Bold)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                UiStyle.values().forEach { st -> FilterChip(selected = vm.style == st, onClick = { vm.updateStyle(st) }, label = { Text(st.label) }) }
+            }
+            Text(vm.style.blurb, fontSize = 12.sp, color = Muted)
+            Text("Version ${vm.versionName}", fontSize = 12.sp, color = Muted)
+            Text("Output (when casting)", fontWeight = FontWeight.Bold)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(Output.PHONE to "📱 Phone", Output.DLNA to "📺 DLNA", Output.BOTH to "Both").forEach { (m, l) ->
+                    FilterChip(selected = vm.outputMode == m, onClick = { vm.setOutput(m) }, label = { Text(l) })
+                }
+            }
+        } }
+    )
+}
+
+@Composable
+fun RadioTab(vm: AppVm) {
+    LaunchedEffect(Unit) { vm.loadStations() }
+    var pick by remember { mutableStateOf(false) }
+    if (pick) CountryPicker(vm) { pick = false }
+    var q by rememberSaveable { mutableStateOf("") }
+    var onlyFav by rememberSaveable { mutableStateOf(false) }
+    val shown = remember(vm.stations, q, onlyFav, vm.radioFavs) {
+        vm.stations.filter { (!onlyFav || it.name in vm.radioFavs) && (q.isBlank() || it.name.contains(q, true)) }
+            .let { l -> if (onlyFav) l else l.sortedByDescending { it.name in vm.radioFavs } }
+    }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(q, { q = it }, Modifier.weight(1f), singleLine = true, shape = RoundedCornerShape(20.dp),
+                textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp), placeholder = { Text("Search radio…", fontSize = 14.sp) })
+            Spacer(Modifier.width(6.dp))
+            ToggleBtn(if (onlyFav) "❤️" else "🤍", onlyFav) { onlyFav = !onlyFav }
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            vm.favCountries.forEach { cc ->
+                FilterChip(selected = cc in vm.activeCountries, onClick = { vm.toggleActiveCountry(cc) }, modifier = Modifier.height(30.dp), label = { Text("${Radio.flag(cc)} ${Radio.countryName(cc)}", fontSize = 12.sp) })
+            }
+            AssistChip(onClick = { pick = true }, modifier = Modifier.height(30.dp), label = { Text("＋ Countries", fontSize = 12.sp) })
+        }
+        when {
+            vm.radioLoading && shown.isEmpty() -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = MelonRed) }
+            vm.radioError != null && shown.isEmpty() -> Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(vm.radioError!!); TextButton(onClick = { vm.loadStations(true) }) { Text("↻ Retry") }
+            }
+            shown.isEmpty() -> Box(Modifier.fillMaxSize(), Alignment.Center) { Text("No stations") }
+            else -> LazyColumn(Modifier.fillMaxSize()) {
+                items(shown, key = { it.name }) { st ->
+                    val sel = vm.variantIndex(st)
+                    Column(Modifier.fillMaxWidth().clickable { vm.playStation(st, shown) }.padding(horizontal = 12.dp, vertical = 3.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(st.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(if (st.name in vm.radioFavs) "❤️" else "🤍", fontSize = 17.sp, modifier = Modifier.clickable { vm.toggleRadioFav(st) }.padding(4.dp))
+                        }
+                        if (st.variants.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            st.variants.forEachIndexed { i, v ->
+                                FilterChip(selected = i == sel, onClick = { vm.pickVariant(st, i) }, modifier = Modifier.height(28.dp), label = { Text(v.label, fontSize = 11.sp) })
+                            }
+                        } else Text(st.variants[0].label, fontSize = 11.sp, color = Muted)
+                    }
+                    HorizontalDivider(color = PinkTint, thickness = 0.5.dp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun CountryPicker(vm: AppVm, dismiss: () -> Unit) {
+    var q by remember { mutableStateOf("") }
+    val all = remember(q) { Radio.countries.filter { q.isBlank() || it.second.contains(q, true) } }
+    AlertDialog(
+        onDismissRequest = dismiss, confirmButton = { TextButton(onClick = dismiss) { Text("Done") } },
+        title = { Text("🌍 Radio countries") },
+        text = { LazyColumn(Modifier.heightIn(max = 460.dp)) {
+            item {
+                Text("Quick add", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Radio.groups.forEach { (l, ccs) -> AssistChip(onClick = { vm.addCountries(ccs) }, label = { Text(l) }) }
+                }
+                OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true, placeholder = { Text("Search country…") })
+                if (q.isBlank() && vm.favCountries.isNotEmpty()) Text("⭐ Favourites", Modifier.padding(top = 10.dp), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            }
+            if (q.isBlank()) items(vm.favCountries) { cc -> CountryRow(vm, cc, Radio.countryName(cc)) }
+            item { Text("All countries", Modifier.padding(top = 10.dp), fontWeight = FontWeight.Bold, fontSize = 13.sp) }
+            items(all) { (cc, name) -> CountryRow(vm, cc, name) }
+        } }
+    )
+}
+
+@Composable
+private fun CountryRow(vm: AppVm, cc: String, name: String) {
+    val fav = cc in vm.favCountries
+    Row(Modifier.fillMaxWidth().clickable { vm.toggleFavCountry(cc) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("${Radio.flag(cc)}  $name", Modifier.weight(1f), fontWeight = if (fav) FontWeight.Bold else FontWeight.Normal)
+        Text(if (fav) "⭐" else "☆", fontSize = 20.sp)
+    }
+}
+
+@Composable
+fun BoostDialog(vm: AppVm, dismiss: () -> Unit) {
+    val s = vm.current
+    AlertDialog(
+        onDismissRequest = dismiss, confirmButton = { TextButton(onClick = dismiss) { Text("Done") } },
+        title = { Text("🔊 Volume boost") },
+        text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(if (vm.isRadio) "Boost in dB, for quiet stations. Remembered for \"${s?.title}\"." else "Boost in dB, for quiet songs. Applies to your music.", fontSize = 13.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Boost.steps.forEach { db -> FilterChip(selected = vm.boostDb == db, onClick = { vm.setBoost(db) }, label = { Text(if (db == 0) "Off" else "+$db") }) }
+            }
+            Text("⚠️ High boost can distort or clip. Turn the phone volume down first, then raise the boost step by step.", fontSize = 12.sp, color = Muted)
+        } }
+    )
+}

@@ -1,0 +1,6 @@
+<resources>
+    <style name="Theme.Watermelon" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">#E63956</item>
+        <item name="android:windowBackground">#FFF6F3</item>
+    </style>
+</resources>

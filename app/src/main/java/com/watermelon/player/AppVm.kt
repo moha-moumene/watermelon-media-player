@@ -1,0 +1,327 @@
+package com.watermelon.player
+
+import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
+import androidx.compose.runtime.*
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+enum class Output { PHONE, DLNA, BOTH }
+
+class AppVm(app: Application) : AndroidViewModel(app) {
+    private val MAX_QUEUE = 300
+    val player = PlayerHolder.get(app)
+    private val store = PlaylistStore(app)
+    private val prefs = app.getSharedPreferences("wm", Context.MODE_PRIVATE)
+    private val byKey = HashMap<String, Song>()
+
+    var songs by mutableStateOf<List<Song>>(emptyList()); private set
+    var loaded by mutableStateOf(false); private set
+    var favs by mutableStateOf(prefs.getStringSet("favs", emptySet())!!.toSet()); private set
+    var playlists by mutableStateOf(store.names()); private set
+    var plVersion by mutableIntStateOf(0); private set
+    var current by mutableStateOf<Song?>(null); private set
+    var isPlaying by mutableStateOf(false); private set
+    var shuffle by mutableStateOf(false); private set
+    var repeat by mutableIntStateOf(Player.REPEAT_MODE_OFF); private set
+    var sleepEndsAt by mutableLongStateOf(0L); private set
+    var renderers by mutableStateOf<List<Renderer>>(emptyList()); private set
+    var scanning by mutableStateOf(false); private set
+    var casting by mutableStateOf<Renderer?>(null); private set
+    var outputMode by mutableStateOf(Output.valueOf(prefs.getString("out", "DLNA")!!)); private set
+    var sharing by mutableStateOf(prefs.getBoolean("share", false)); private set
+    var setupDone by mutableStateOf(prefs.getBoolean("setup", false)); private set
+    var message by mutableStateOf<String?>(null)
+    var ignoreFocus by mutableStateOf(prefs.getBoolean("ignoreFocus", true)); private set
+    private val defCc = java.util.Locale.getDefault().country.ifEmpty { "US" }
+    private fun ccList(k: String) = prefs.getString(k, null)?.split(',')?.filter { it.length == 2 }
+    var favCountries by mutableStateOf(ccList("radioFavCc") ?: listOf(defCc)); private set
+    var activeCountries by mutableStateOf((ccList("radioActiveCc") ?: listOf(favCountries.first())).toSet()); private set
+    private val stationCache = HashMap<String, List<RadioStation>>()
+    var stations by mutableStateOf<List<RadioStation>>(emptyList()); private set
+    var radioLoading by mutableStateOf(false); private set
+    var radioError by mutableStateOf<String?>(null); private set
+    var radioFavs by mutableStateOf(prefs.getStringSet("radioFavs", emptySet())!!.toSet()); private set
+    fun toggleRadioFav(st: RadioStation) {
+        radioFavs = if (st.name in radioFavs) radioFavs - st.name else radioFavs + st.name
+        prefs.edit().putStringSet("radioFavs", radioFavs.toSet()).apply()
+        syncRadioShare(st)
+    }
+    /** Keep name -> stream URL of favourite stations so the DLNA server can list them as a "Radio" folder even without the UI. */
+    private fun syncRadioShare(st: RadioStation? = null) {
+        val m = LinkedHashMap<String, String>()
+        prefs.getString("radioFavUrls", "")!!.lineSequence().forEach { l -> l.split('\t').takeIf { it.size == 2 }?.let { m[it[0]] = it[1] } }
+        if (st != null) { if (st.name in radioFavs) m[st.name] = st.variants[variantIndex(st)].url else m.remove(st.name) }
+        m.keys.retainAll(radioFavs)
+        prefs.edit().putString("radioFavUrls", m.entries.joinToString("\n") { "${it.key}\t${it.value}" }).apply()
+        Share.radio = m.toList()
+    }
+    val versionName: String get() = getApplication<Application>().let {
+        runCatching { it.packageManager.getPackageInfo(it.packageName, 0).versionName }.getOrNull() ?: "?"
+    }
+    var style by mutableStateOf(runCatching { UiStyle.valueOf(prefs.getString("style", "CLASSIC")!!) }.getOrDefault(UiStyle.CLASSIC)); private set
+    fun updateStyle(s: UiStyle) { style = s; prefs.edit().putString("style", s.name).apply() }
+    private val radioPick = HashMap<String, Int>().also { m -> // station name -> chosen variant index, remembered
+        prefs.getString("radioPick", "")!!.lineSequence().forEach { l -> l.split('\t').takeIf { it.size == 2 }?.let { m[it[0]] = it[1].toIntOrNull() ?: 0 } }
+    }
+
+    var boostDb by mutableIntStateOf(0); private set
+    private val handler = Handler(Looper.getMainLooper())
+    private val sleepRunnable = Runnable { player.pause(); sleepEndsAt = 0 }
+
+    private val listener = object : Player.Listener {
+        override fun onIsPlayingChanged(p: Boolean) { isPlaying = p }
+        override fun onPlayWhenReadyChanged(ready: Boolean, reason: Int) {
+            val r = casting ?: return
+            viewModelScope.launch { runCatching { if (ready) Dlna.play(r) else Dlna.pause(r) } }
+        }
+        override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+            current = item?.let(::songOf); loadBoost()
+            if (casting != null && current != null) castCurrent()
+        }
+        override fun onShuffleModeEnabledChanged(e: Boolean) { shuffle = e }
+        override fun onRepeatModeChanged(m: Int) { repeat = m }
+    }
+
+    init {
+        player.addListener(listener)
+        syncRadioShare()
+        shuffle = player.shuffleModeEnabled; repeat = player.repeatMode; isPlaying = player.isPlaying
+        current = player.currentMediaItem?.let(::songOf); loadBoost()
+    }
+    private fun songOf(m: MediaItem): Song = byKey[m.mediaId] ?: Song(
+        m.localConfiguration?.uri ?: Uri.EMPTY, m.mediaMetadata.title?.toString() ?: "Audio",
+        m.mediaMetadata.artist?.toString() ?: "", "", 0, m.mediaId
+    )
+    var lastTab = prefs.getInt("tab", 0)
+    fun saveTab(t: Int) { lastTab = t; prefs.edit().putInt("tab", t).apply() }
+    private fun boostKey(s: Song?) = if (s?.key?.startsWith("radio:") == true) "boost:" + s.key.substringAfter("radio:").substringBefore('|') else "boost:songs"
+    private fun loadBoost() { boostDb = prefs.getInt(boostKey(current), 0); Boost.set(boostDb) }
+    fun setBoost(db: Int) { boostDb = db; Boost.set(db); prefs.edit().putInt(boostKey(current), db).apply() }
+    val boostAvailable get() = Boost.available
+    val isRadio get() = current?.key?.startsWith("radio:") == true
+    fun stop() { player.stop(); isPlaying = false }
+    override fun onCleared() { player.removeListener(listener); handler.removeCallbacks(sleepRunnable) }
+
+    fun loadLibrary() = viewModelScope.launch {
+        val list = withContext(Dispatchers.IO) { Library.scan(getApplication()) }
+        songs = list; Share.songs = list; Share.favs = favs; list.forEach { byKey[it.key] = it }; loaded = true; plVersion++
+    }
+
+    fun updateIgnoreFocus(v: Boolean) {
+        ignoreFocus = v; prefs.edit().putBoolean("ignoreFocus", v).apply(); PlayerHolder.applyFocus(player, v)
+    }
+
+    // ---- radio
+    private fun saveCc() = prefs.edit().putString("radioFavCc", favCountries.joinToString(",")).putString("radioActiveCc", activeCountries.joinToString(",")).apply()
+    fun toggleFavCountry(cc: String) {
+        if (cc in favCountries) { favCountries = favCountries - cc; activeCountries = activeCountries - cc }
+        else { favCountries = favCountries + cc; activeCountries = activeCountries + cc }
+        if (activeCountries.isEmpty() && favCountries.isNotEmpty()) activeCountries = setOf(favCountries.first())
+        saveCc(); loadStations()
+    }
+    fun addCountries(list: List<String>) {
+        favCountries = favCountries + list.filter { it !in favCountries }; activeCountries = activeCountries + list; saveCc(); loadStations()
+    }
+    fun toggleActiveCountry(cc: String) {
+        val n = if (cc in activeCountries) activeCountries - cc else activeCountries + cc
+        if (n.isEmpty()) return
+        activeCountries = n; saveCc(); loadStations()
+    }
+    private var loadJob: kotlinx.coroutines.Job? = null
+    fun loadStations(force: Boolean = false) {
+        loadJob?.cancel()
+        val ccs = activeCountries.sortedBy { favCountries.indexOf(it) }
+        if (force) ccs.forEach { stationCache.remove(it) }
+        radioError = null
+        fun publish() { stations = Radio.merge(ccs.mapNotNull { stationCache[it] }) }
+        publish()
+        if (ccs.all { it in stationCache }) { radioLoading = false; return }
+        radioLoading = true
+        loadJob = viewModelScope.launch {
+            var failed = 0
+            for (cc in ccs) {
+                if (cc in stationCache) continue
+                try { stationCache[cc] = withContext(Dispatchers.IO) { Radio.fetch(cc) }; publish() }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) { failed++; radioError = "Could not load ${Radio.countryName(cc)} (${e.message ?: "network"})" }
+            }
+            radioLoading = false
+        }
+    }
+    fun variantIndex(st: RadioStation) = (radioPick[st.name] ?: st.defaultIndex).coerceIn(st.variants.indices)
+    fun pickVariant(st: RadioStation, i: Int) {
+        radioPick[st.name] = i
+        if (st.name in radioFavs) syncRadioShare(st)
+        prefs.edit().putString("radioPick", radioPick.entries.joinToString("\n") { "${it.key}\t${it.value}" }).apply()
+        // Switch live if this station is playing now.
+        if (current?.key?.startsWith("radio:${st.name}|") == true) playStation(st)
+    }
+    private fun radioSong(st: RadioStation): Song {
+        val v = st.variants[variantIndex(st)]
+        return Song(Uri.parse(v.url), st.name, "📻 ${v.label}", "radio", 0, "radio:${st.name}|${v.url}")
+    }
+    /** Queue = the visible station list, so lock-screen next/previous zap between stations. */
+    fun playStation(st: RadioStation, list: List<RadioStation> = stations) {
+        val l = list.ifEmpty { listOf(st) }
+        val idx = l.indexOfFirst { it.name == st.name }.coerceAtLeast(0)
+        val q = if (l.size > 100) List(100) { l[(idx + it) % l.size] } else l
+        play(q.map(::radioSong), if (l.size > 100) 0 else idx)
+    }
+
+    // ---- favourites
+    fun isFav(s: Song) = s.key in favs
+    fun toggleFav(s: Song) {
+        favs = if (isFav(s)) favs - s.key else favs + s.key
+        prefs.edit().putStringSet("favs", favs.toSet()).apply(); Share.favs = favs
+    }
+    val favSongs get() = songs.filter { it.key in favs }
+
+    // ---- playback
+    private fun item(s: Song) = MediaItem.Builder().setUri(s.uri).setMediaId(s.key)
+        .setMediaMetadata(MediaMetadata.Builder().setTitle(s.title).setArtist(s.artist).build()).build()
+
+    fun play(list: List<Song>, index: Int) {
+        if (list.isEmpty()) return
+        // Hand ExoPlayer a bounded queue: loading the whole library (thousands of items) on the main thread made starting a song stall.
+        val q = if (list.size > MAX_QUEUE) List(MAX_QUEUE) { list[(index + it) % list.size] } else list
+        val start = if (list.size > MAX_QUEUE) 0 else index
+        q.forEach { byKey[it.key] = it }
+        player.setMediaItems(q.map(::item), start, 0)
+        player.prepare(); player.play()
+        getApplication<Application>().startService(Intent(getApplication(), PlaybackService::class.java))
+        current = q[start]
+        if (casting != null) castCurrent()
+    }
+    fun playUri(uri: Uri) {
+        val name = getApplication<Application>().contentResolver.query(uri, null, null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getColumnIndex(OpenableColumns.DISPLAY_NAME).takeIf { it >= 0 }?.let { c.getString(it) } else null
+        } ?: uri.lastPathSegment ?: "Audio"
+        play(listOf(Song(uri, name.substringBeforeLast('.'), "Opened file", "", 0, null)), 0)
+    }
+    fun playNext(s: Song) {
+        byKey[s.key] = s
+        if (player.mediaItemCount == 0) play(listOf(s), 0) else player.addMediaItem(player.currentMediaItemIndex + 1, item(s))
+    }
+    fun togglePlay() {
+        val st = player.playbackState
+        if (player.playWhenReady && st != Player.STATE_ENDED && st != Player.STATE_IDLE) player.pause()
+        else { if (st == Player.STATE_IDLE) player.prepare(); if (st == Player.STATE_ENDED) player.seekToDefaultPosition(); player.play() }
+    }
+    fun seekTo(ms: Long) {
+        player.seekTo(ms)
+        casting?.let { r -> viewModelScope.launch { Dlna.seek(r, ms) } }
+    }
+    fun next() = player.seekToNextMediaItem()
+    fun prev() { if (player.currentPosition > 3000) seekTo(0) else player.seekToPreviousMediaItem() }
+    fun toggleShuffle() { player.shuffleModeEnabled = !player.shuffleModeEnabled }
+    fun cycleRepeat() {
+        player.repeatMode = when (player.repeatMode) {
+            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+            else -> Player.REPEAT_MODE_OFF
+        }
+    }
+    val playingNow get() = isPlaying
+
+    fun setSleep(minutes: Int) {
+        handler.removeCallbacks(sleepRunnable)
+        if (minutes <= 0) { sleepEndsAt = 0; return }
+        sleepEndsAt = System.currentTimeMillis() + minutes * 60_000L
+        handler.postDelayed(sleepRunnable, minutes * 60_000L)
+    }
+
+    // ---- playlists
+    private fun refreshPl() { playlists = store.names(); plVersion++ }
+    fun createPlaylist(name: String): String { val n = store.clean(name); if (n !in store.names()) store.write(n, emptyList()); refreshPl(); return n }
+    fun addToPlaylist(name: String, s: Song) { store.write(name, store.read(name) + M3u.entryFor(s)); refreshPl() }
+    fun addAllToPlaylist(name: String, list: List<Song>) { store.write(name, store.read(name) + list.map(M3u::entryFor)); refreshPl(); message = "Added ${list.size} to \"$name\"" }
+    /** Folders that directly contain audio files (an "album" = one folder), sorted by name. */
+    fun folders(): List<Pair<String, List<Song>>> = songs.filter { it.path != null }
+        .groupBy { it.path!!.substringBeforeLast('/') }
+        .map { (k, v) -> k to v.sortedWith(compareBy({ it.path!!.lowercase() })) }
+        .sortedBy { it.first.substringAfterLast('/').lowercase() }
+    fun removeFromPlaylist(name: String, idx: Int) { store.write(name, store.read(name).toMutableList().apply { removeAt(idx) }); refreshPl() }
+    fun moveInPlaylist(name: String, idx: Int, delta: Int) {
+        val l = store.read(name).toMutableList(); val j = idx + delta
+        if (j !in l.indices) return
+        l.add(j, l.removeAt(idx)); store.write(name, l); refreshPl()
+    }
+    fun deletePlaylist(name: String) { store.delete(name); refreshPl() }
+    fun readPlaylist(name: String): List<Pair<M3uEntry, Song?>> {
+        val e = store.read(name); return e.zip(M3u.resolve(e, songs))
+    }
+    fun importPlaylist(uri: Uri) {
+        val app = getApplication<Application>()
+        val text = app.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) } ?: return
+        val name = app.contentResolver.query(uri, null, null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getColumnIndex(OpenableColumns.DISPLAY_NAME).takeIf { it >= 0 }?.let { c.getString(it) } else null
+        }?.substringBeforeLast('.') ?: "Imported"
+        var n = store.clean(name); var i = 2
+        while (n in store.names()) n = "${store.clean(name)} ($i)".also { i++ }
+        store.write(n, M3u.parse(text)); refreshPl(); message = "Imported \"$n\""
+    }
+    fun exportPlaylist(name: String, uri: Uri) {
+        getApplication<Application>().contentResolver.openOutputStream(uri, "wt")?.use { it.write(M3u.format(store.read(name)).toByteArray()) }
+        message = "Exported \"$name.m3u\""
+    }
+
+    // ---- DLNA
+    fun scanRenderers() = viewModelScope.launch {
+        scanning = true
+        renderers = runCatching { Dlna.discover(getApplication()) }.getOrDefault(emptyList())
+        scanning = false
+    }
+    private fun applyOutput() { player.volume = if (casting != null && outputMode == Output.DLNA) 0f else 1f }
+    fun setOutput(m: Output) {
+        outputMode = m; prefs.edit().putString("out", m.name).apply()
+        if (m == Output.PHONE) stopCasting() else applyOutput()
+    }
+    fun castTo(r: Renderer) {
+        if (outputMode == Output.PHONE) setOutput(Output.DLNA)
+        casting = r; applyOutput(); castCurrent()
+    }
+    fun stopCasting() {
+        val r = casting ?: return
+        casting = null; applyOutput()
+        viewModelScope.launch { Dlna.stop(r) }
+    }
+    // ---- background / sharing
+    fun enableSharing(on: Boolean) {
+        sharing = on; prefs.edit().putBoolean("share", on).apply()
+        val app = getApplication<Application>()
+        if (on) androidx.core.content.ContextCompat.startForegroundService(app, Intent(app, ShareService::class.java))
+        else app.startService(Intent(app, ShareService::class.java).setAction("stop"))
+    }
+    fun startSharingIfEnabled() { if (sharing) enableSharing(true) }
+    fun finishSetup(share: Boolean) { setupDone = true; prefs.edit().putBoolean("setup", true).apply(); enableSharing(share) }
+    private fun castCurrent() {
+        val r = casting ?: return; val s = current ?: return
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            try {
+                // Network/IP lookups and content queries stay off the main thread.
+                val url = withContext(Dispatchers.IO) {
+                    if (s.uri.scheme == "http" || s.uri.scheme == "https") return@withContext Triple(MediaServer.urlForRadio(app, s.uri.toString()), "audio/mpeg", 0)
+                    val mime = app.contentResolver.getType(s.uri)?.takeIf { it.startsWith("audio") } ?: "audio/mpeg"
+                    val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "mp3"
+                    Triple(MediaServer.urlFor(app, s.uri, mime, ext), mime, 0)
+                }
+                Dlna.cast(r, url.first, s.title, s.artist, url.second)
+                if (!player.playWhenReady) Dlna.pause(r)
+            } catch (e: Exception) { message = "Cast failed: ${e.message}" }
+        }
+    }
+}

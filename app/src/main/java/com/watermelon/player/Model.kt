@@ -1,0 +1,90 @@
+package com.watermelon.player
+
+import android.content.ContentUris
+import android.content.Context
+import android.net.Uri
+import android.provider.MediaStore
+import java.io.File
+
+data class Song(
+    val uri: Uri, val title: String, val artist: String, val album: String,
+    val durationMs: Long, val path: String?
+) {
+    val key: String get() = path ?: uri.toString()
+}
+
+object Library {
+    fun scan(ctx: Context): List<Song> {
+        val out = ArrayList<Song>()
+        val proj = arrayOf(
+            MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.DATA
+        )
+        ctx.contentResolver.query(
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, proj,
+            "${MediaStore.Audio.Media.IS_MUSIC} != 0", null, "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE"
+        )?.use { c ->
+            while (c.moveToNext()) {
+                val artist = c.getString(2)?.takeIf { it != "<unknown>" } ?: "Unknown artist"
+                out += Song(
+                    ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, c.getLong(0)),
+                    c.getString(1) ?: "Untitled", artist, c.getString(3) ?: "",
+                    c.getLong(4), c.getString(5)
+                )
+            }
+        }
+        return out
+    }
+}
+
+data class M3uEntry(val ref: String, val title: String?, val seconds: Int)
+
+object M3u {
+    fun parse(text: String): List<M3uEntry> {
+        val out = ArrayList<M3uEntry>()
+        var title: String? = null
+        var secs = -1
+        for (raw in text.lineSequence()) {
+            val line = raw.trim().removePrefix("\uFEFF")
+            if (line.isEmpty()) continue
+            if (line.startsWith("#EXTINF:", true)) {
+                val body = line.substring(8)
+                secs = body.substringBefore(',').trim().toDoubleOrNull()?.toInt() ?: -1
+                title = body.substringAfter(',', "").trim().ifEmpty { null }
+            } else if (!line.startsWith("#")) {
+                out += M3uEntry(line, title, secs); title = null; secs = -1
+            }
+        }
+        return out
+    }
+
+    fun format(entries: List<M3uEntry>): String = buildString {
+        append("#EXTM3U\n")
+        for (e in entries) {
+            append("#EXTINF:").append(e.seconds).append(',').append(e.title ?: File(e.ref).name).append('\n')
+            append(e.ref).append('\n')
+        }
+    }
+
+    fun entryFor(s: Song) = M3uEntry(s.key, "${s.artist} - ${s.title}", (s.durationMs / 1000).toInt())
+
+    /** Match entries to library songs by full path, then by file name. */
+    fun resolve(entries: List<M3uEntry>, songs: List<Song>): List<Song?> {
+        val byPath = HashMap<String, Song>(); val byName = HashMap<String, Song>()
+        for (s in songs) { byPath[s.key] = s; s.path?.let { byName.putIfAbsent(File(it).name.lowercase(), s) } }
+        return entries.map { e ->
+            byPath[e.ref] ?: byName[File(e.ref.replace('\\', '/')).name.lowercase()]
+        }
+    }
+}
+
+class PlaylistStore(ctx: Context) {
+    private val dir = File(ctx.filesDir, "playlists").apply { mkdirs() }
+    private fun file(name: String) = File(dir, clean(name) + ".m3u")
+    fun clean(n: String) = n.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_").ifEmpty { "Playlist" }
+    fun names(): List<String> =
+        dir.listFiles { f -> f.extension == "m3u" }?.map { it.nameWithoutExtension }?.sortedBy { it.lowercase() } ?: emptyList()
+    fun read(name: String): List<M3uEntry> = file(name).takeIf { it.exists() }?.let { M3u.parse(it.readText()) } ?: emptyList()
+    fun write(name: String, entries: List<M3uEntry>) { file(name).writeText(M3u.format(entries)) }
+    fun delete(name: String) { file(name).delete() }
+}
