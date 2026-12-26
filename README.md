@@ -39,3 +39,6 @@ Tested on an Android emulator and used as a daily build, but some things are **e
 
 ## 🔧 Build
 JDK 17 and Android SDK 34, then `./gradlew assembleDebug` (APK in `app/build/outputs/apk/debug/`). Create `local.properties` with `sdk.dir=/path/to/Android/sdk` if Android Studio did not.
+
+## 📄 License
+GPL-3.0, see [LICENSE](LICENSE). Free software: use it, study it, share it, improve it.
