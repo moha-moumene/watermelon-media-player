@@ -88,3 +88,25 @@ class PlaylistStore(ctx: Context) {
     fun write(name: String, entries: List<M3uEntry>) { file(name).writeText(M3u.format(entries)) }
     fun delete(name: String) { file(name).delete() }
 }
+
+
+/** Detects files that look like unfinished downloads: empty, starting with zero bytes, or with whole 4 KB blocks of zeros inside. */
+object Damage {
+    fun isDamaged(ctx: android.content.Context, uri: Uri): Boolean = try {
+        ctx.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+            java.io.FileInputStream(pfd.fileDescriptor).channel.use { ch ->
+                val len = ch.size()
+                if (len < 2048) return@use true
+                fun zeros(pos: Long, n: Int): Boolean {
+                    val b = java.nio.ByteBuffer.allocate(n)
+                    val r = ch.read(b, pos)
+                    if (r <= 0) return true
+                    val a = b.array(); for (i in 0 until r) if (a[i].toInt() != 0) return false
+                    return true
+                }
+                if (zeros(0, 4)) return@use true
+                listOf(len / 4, len / 2, len * 3 / 4, len - 8192).any { zeros(it, 4096) }
+            }
+        } ?: false
+    } catch (_: Exception) { false } // unreadable for another reason: do not accuse the file
+}

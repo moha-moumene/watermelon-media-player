@@ -156,8 +156,9 @@ fun SongRow(vm: AppVm, s: Song, onPlay: () -> Unit, onAdd: () -> Unit, trailing:
         }
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
-            Text(s.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-            Text(s.artist + if (s.durationMs > 0) "  ·  ${fmt(s.durationMs)}" else "", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp, color = Muted)
+            val bad = vm.isBad(s)
+            Text((if (bad) "⚠️ " else "") + s.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = if (bad) Muted else Color.Unspecified)
+            Text(if (bad) "Damaged or unfinished file" else s.artist + if (s.durationMs > 0) "  ·  ${fmt(s.durationMs)}" else "", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp, color = if (bad) MelonRed else Muted)
         }
         trailing()
         TextButton(onClick = { vm.toggleFav(s) }, contentPadding = PaddingValues(4.dp), modifier = Modifier.defaultMinSize(minWidth = 34.dp, minHeight = 34.dp)) {
@@ -513,6 +514,16 @@ fun SettingsDialog(vm: AppVm, dismiss: () -> Unit) {
                 }
                 Switch(vm.ignoreFocus, { vm.updateIgnoreFocus(it) }, colors = SwitchDefaults.colors(checkedTrackColor = RindGreen))
             }
+            var showBad by remember { mutableStateOf(false) }
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(PinkTint).padding(12.dp)) {
+                Text("⚠️ Damaged songs", fontWeight = FontWeight.Bold)
+                Text(vm.scanStatus ?: if (vm.bad.isEmpty()) "No damaged songs flagged" else "${vm.bad.size} unplayable or unfinished song(s) flagged", fontSize = 12.sp, color = Muted)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { vm.scanDamaged() }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("🔎 Scan now") }
+                    TextButton(onClick = { showBad = true }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("📋 View / remove (${vm.bad.size})") }
+                }
+            }
+            if (showBad) DamagedDialog(vm) { showBad = false }
             var pickCountry by remember { mutableStateOf(false) }
             TextButton(onClick = { pickCountry = true }, contentPadding = PaddingValues(0.dp)) {
                 Text("📻 Radio countries (${vm.favCountries.size}) ▸", fontWeight = FontWeight.Bold)
@@ -630,5 +641,57 @@ fun BoostDialog(vm: AppVm, dismiss: () -> Unit) {
             }
             Text("⚠️ High boost can distort or clip. Turn the phone volume down first, then raise the boost step by step.", fontSize = 12.sp, color = Muted)
         } }
+    )
+}
+
+
+@Composable
+fun DamagedDialog(vm: AppVm, dismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    var pending by remember { mutableStateOf<List<Song>>(emptyList()) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+        if (r.resultCode == android.app.Activity.RESULT_OK) { vm.unflag(pending.map { it.key }); vm.loadLibrary() }
+    }
+    fun remove(list: List<Song>) {
+        if (list.isEmpty()) return
+        pending = list
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                val pi = android.provider.MediaStore.createDeleteRequest(ctx.contentResolver, list.map { it.uri })
+                launcher.launch(androidx.activity.result.IntentSenderRequest.Builder(pi.intentSender).build())
+            } else {
+                list.forEach { ctx.contentResolver.delete(it.uri, null, null) }
+                vm.unflag(list.map { it.key }); vm.loadLibrary()
+            }
+        } catch (e: Exception) { vm.message = "Could not remove: ${e.message}" }
+    }
+    val items = vm.badSongs
+    AlertDialog(
+        onDismissRequest = dismiss,
+        confirmButton = { TextButton(onClick = dismiss) { Text("Close") } },
+        dismissButton = { TextButton(onClick = { vm.scanDamaged() }) { Text("🔎 Scan again") } },
+        title = { Text("⚠️ Damaged songs") },
+        text = {
+            Column {
+                Text("These files are empty, cut short or look like unfinished downloads, so they cannot be played. Re-download them or remove them from the phone. Flagged songs are skipped automatically.", fontSize = 12.sp, color = Muted)
+                vm.scanStatus?.let { Text(it, fontSize = 12.sp, color = Muted) }
+                if (items.isEmpty()) Text("Nothing flagged 🎉", Modifier.padding(vertical = 12.dp))
+                else {
+                    TextButton(onClick = { remove(items) }) { Text("🗑 Remove all ${items.size} from the phone", color = MelonRed) }
+                    LazyColumn(Modifier.heightIn(max = 340.dp)) {
+                        items(items, key = { it.key }) { s ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(s.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(s.path?.substringBeforeLast('/')?.substringAfterLast('/') ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp, color = Muted)
+                                }
+                                TextButton(onClick = { vm.unflag(listOf(s.key)) }, contentPadding = PaddingValues(4.dp)) { Text("Ignore", fontSize = 12.sp) }
+                                TextButton(onClick = { remove(listOf(s)) }, contentPadding = PaddingValues(4.dp)) { Text("🗑", fontSize = 16.sp) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     )
 }

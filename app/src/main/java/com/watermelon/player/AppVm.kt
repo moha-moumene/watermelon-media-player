@@ -44,6 +44,8 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     var sharing by mutableStateOf(prefs.getBoolean("share", false)); private set
     var setupDone by mutableStateOf(prefs.getBoolean("setup", false)); private set
     var message by mutableStateOf<String?>(null)
+    var bad by mutableStateOf(prefs.getStringSet("bad", emptySet())!!.toSet()); private set
+    var scanStatus by mutableStateOf<String?>(null); private set
     var ignoreFocus by mutableStateOf(prefs.getBoolean("ignoreFocus", true)); private set
     private val defCc = java.util.Locale.getDefault().country.ifEmpty { "US" }
     private fun ccList(k: String) = prefs.getString(k, null)?.split(',')?.filter { it.length == 2 }
@@ -99,6 +101,8 @@ class AppVm(app: Application) : AndroidViewModel(app) {
 
     init {
         player.addListener(listener)
+        State.notice = { msg -> message = msg }
+        State.badSong = { k -> flagBad(k) }
         player.volume = 1f // a previous cast session (DLNA only) may have left the shared player muted
         syncRadioShare()
         shuffle = player.shuffleModeEnabled; repeat = player.repeatMode; isPlaying = player.isPlaying
@@ -121,6 +125,31 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     fun loadLibrary() = viewModelScope.launch {
         val list = withContext(Dispatchers.IO) { Library.scan(getApplication()) }
         songs = list; Share.songs = list; Share.favs = favs; list.forEach { byKey[it.key] = it }; loaded = true; plVersion++
+        val keys = list.map { it.key }.toSet()
+        if (bad.any { it !in keys }) { bad = bad.filter { it in keys }.toSet(); saveBad() }
+        if (prefs.getInt("scanCount", -1) != list.size) scanDamaged()
+    }
+
+    // ---- damaged / unfinished songs
+    private fun saveBad() = prefs.edit().putStringSet("bad", bad).apply()
+    fun isBad(s: Song) = s.key in bad
+    val badSongs get() = songs.filter { it.key in bad }
+    fun flagBad(key: String) { if (key !in bad && !key.startsWith("radio:")) { bad = bad + key; saveBad() } }
+    fun unflag(keys: Collection<String>) { bad = bad - keys.toSet(); saveBad() }
+    fun scanDamaged() {
+        if (scanStatus?.startsWith("Scanning") == true) return
+        val list = songs.filter { it.path != null || it.uri.scheme == "content" }
+        viewModelScope.launch {
+            val found = HashSet<String>()
+            withContext(Dispatchers.IO) {
+                list.forEachIndexed { i, s ->
+                    if (i % 25 == 0) withContext(Dispatchers.Main) { scanStatus = "Scanning… ${i * 100 / list.size.coerceAtLeast(1)}%" }
+                    if (Damage.isDamaged(getApplication(), s.uri)) found += s.key
+                }
+            }
+            bad = found; saveBad(); prefs.edit().putInt("scanCount", songs.size).apply()
+            scanStatus = if (found.isEmpty()) "No damaged songs found (${list.size} checked)" else "${found.size} damaged or unfinished song(s) found, flagged with ⚠️"
+        }
     }
 
     fun updateIgnoreFocus(v: Boolean) {
@@ -198,6 +227,17 @@ class AppVm(app: Application) : AndroidViewModel(app) {
 
     fun play(list: List<Song>, index: Int) {
         if (list.isEmpty()) return
+        if (index in list.indices && list[index].key in bad) {
+            message = "\"${list[index].title}\" is flagged ⚠️ as damaged or unfinished. Remove it in Settings → Damaged songs."
+            return
+        }
+        // Flagged songs never enter the queue.
+        if (bad.isNotEmpty() && list.any { it.key in bad }) {
+            val tapped = list.getOrNull(index)
+            val clean = list.filter { it.key !in bad }
+            if (clean.isEmpty()) return
+            return play(clean, clean.indexOf(tapped).coerceAtLeast(0))
+        }
         // Hand ExoPlayer a bounded queue: loading the whole library (thousands of items) on the main thread made starting a song stall.
         val q = if (list.size > MAX_QUEUE) List(MAX_QUEUE) { list[(index + it) % list.size] } else list
         val start = if (list.size > MAX_QUEUE) 0 else index

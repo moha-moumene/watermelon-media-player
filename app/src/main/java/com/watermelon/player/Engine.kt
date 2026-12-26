@@ -63,17 +63,37 @@ object PlayerHolder {
 /** Remembers queue, position and modes across app restarts, and makes play() work after a stop/restore. */
 object State {
     private const val STOP = "WM_STOP"
+    /** Called on the main thread with a user-readable text when a song could not be played and was skipped. */
+    @Volatile var notice: ((String) -> Unit)? = null
+    /** Called with the song key (media id) of a local song that failed to play, so it can be flagged. */
+    @Volatile var badSong: ((String) -> Unit)? = null
     fun install(c: Context, p: ExoPlayer) {
         val prefs = c.getSharedPreferences("wm_state", Context.MODE_PRIVATE)
         restore(prefs, p)
         val h = Handler(Looper.getMainLooper())
         var pausedAt = 0L
+        var failedInRow = 0
         fun savePos() { if (p.mediaItemCount > 0) prefs.edit().putInt("idx", p.currentMediaItemIndex).putLong("pos", p.currentPosition).apply() }
         val tick = object : Runnable { override fun run() { savePos(); if (p.isPlaying) h.postDelayed(this, 10_000) } }
         p.addListener(object : Player.Listener {
             override fun onTimelineChanged(t: androidx.media3.common.Timeline, reason: Int) { saveQueue(prefs, p) }
             override fun onMediaItemTransition(m: MediaItem?, reason: Int) { savePos() }
-            override fun onIsPlayingChanged(playing: Boolean) { savePos(); if (playing) { h.removeCallbacks(tick); h.postDelayed(tick, 10_000) } }
+            override fun onIsPlayingChanged(playing: Boolean) { savePos(); if (playing) failedInRow = 0; if (playing) { h.removeCallbacks(tick); h.postDelayed(tick, 10_000) } }
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                // A damaged / unfinished file (e.g. a half-downloaded mp3 full of zeros) used to leave the player stuck in an error
+                // state that looked like "playing". Skip to the next song instead and say why.
+                val m = p.currentMediaItem ?: return
+                if (m.mediaId.startsWith("radio:")) return
+                val name = m.mediaMetadata.title?.toString() ?: "this song"
+                failedInRow++
+                badSong?.invoke(m.mediaId)
+                if (p.hasNextMediaItem() && failedInRow < 25) {
+                    notice?.invoke("Can't play \"$name\" (damaged or unfinished file), skipped.")
+                    p.seekToNextMediaItem(); p.prepare(); p.play()
+                } else {
+                    notice?.invoke("Can't play \"$name\": the file looks damaged or is an unfinished download.")
+                }
+            }
             override fun onShuffleModeEnabledChanged(e: Boolean) { prefs.edit().putBoolean("shuffle", e).apply() }
             override fun onRepeatModeChanged(m: Int) { prefs.edit().putInt("repeat", m).apply() }
             override fun onPlayWhenReadyChanged(ready: Boolean, reason: Int) {
@@ -213,7 +233,8 @@ object CarFocus {
         val prefs = c.getSharedPreferences("wm", Context.MODE_PRIVATE)
         val carTypes = setOf(
             android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, android.media.AudioDeviceInfo.TYPE_USB_DEVICE,
-            android.media.AudioDeviceInfo.TYPE_USB_HEADSET, android.media.AudioDeviceInfo.TYPE_BUS, 26 /* BLE headset */
+            android.media.AudioDeviceInfo.TYPE_USB_HEADSET, android.media.AudioDeviceInfo.TYPE_BUS, 26 /* BLE headset */,
+            25 /* REMOTE_SUBMIX: what Android Auto projection routes media through */
         )
         fun inCar(): Boolean {
             val ui = (c.getSystemService(Context.UI_MODE_SERVICE) as? android.app.UiModeManager)?.currentModeType
@@ -230,7 +251,7 @@ object CarFocus {
                     .setWillPauseWhenDucked(true) // we are told instead of auto-ducked; we ignore it
                     .setOnAudioFocusChangeListener { /* ignored on purpose */ }
                     .build()
-                if (am.requestAudioFocus(r) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED || true) req = r
+                am.requestAudioFocus(r); req = r
             } else if (!want && req != null) {
                 am.abandonAudioFocusRequest(req!!); req = null
             }
