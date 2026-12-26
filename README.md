@@ -23,7 +23,7 @@ Turn on **Share** in Settings and the phone appears on your Wi-Fi as the media s
 You can also **cast** to a TV or DLNA speaker (📡): play on the phone, the renderer, or both.
 
 ### 🚗 Android Auto
-Browse **Songs, Folders, Playlists, Favourite radio and Radio by country** from the car screen, with play/pause/next/previous. Because the app is not from the Play Store, enable it in Android Auto: open Android Auto settings, tap the **Version** line 10 times to unlock Developer settings, then turn on **Unknown sources**. (Experimental: not yet tested on a real car or the Desktop Head Unit.)
+Browse **Songs, Folders, Playlists, Favourite radio and Radio by country** from the car screen, with play/pause/next/previous. Because the app is not from the Play Store, enable it in Android Auto: open Android Auto settings, tap the **Version** line 10 times to unlock Developer settings, then turn on **Unknown sources**. While playing over Android Auto the app holds audio focus so the car opens its audio channel, yet it still ignores pause/duck requests so GPS voice never lowers the music. Tested on a real phone with Android Auto; results can vary by car.
 
 ### 🎵 A complete player
 - Local library, **folders played as albums**, M3U playlists (create, reorder, import, export), ❤️ favourites
@@ -31,6 +31,7 @@ Browse **Songs, Folders, Playlists, Favourite radio and Radio by country** from 
 - **Lock-screen and notification-shade controls** (play/pause/next/previous/stop), also for radio
 - **Remembers where you were**: last song, queue, position, station, countries and settings (restored paused)
 - Gapless playback; optional "keep music at full volume" so other apps and GPS voice never pause or lower your music
+- **Damaged-song detection**: finds empty or unfinished mp3 files (for example half-finished downloads), flags them with ⚠️, skips them automatically, and lists them in Settings so you can remove them or re-download
 - Light on battery and memory
 - **Three looks**: Classic Slice+, Juicy dark, Car mode (big controls)
 
