@@ -524,6 +524,16 @@ fun SettingsDialog(vm: AppVm, dismiss: () -> Unit) {
                 } }
                 TextButton(onClick = { folderPicker.launch(null) }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("➕ Add folder") }
             }
+            val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(vm::addVideoFolder) }
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(PinkTint).padding(12.dp)) {
+                Text("🎬 Share video folders (DLNA)", fontWeight = FontWeight.Bold)
+                Text(if (vm.videoFolders.isEmpty()) "No video shared. Add a folder and its videos appear under \"Videos\" in the DLNA server (needs Share on)." else "Videos in these folders are shared:", fontSize = 12.sp, color = Muted)
+                vm.videoFolders.forEach { f -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(f.removePrefix("/storage/emulated/0/"), Modifier.weight(1f), fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    TextButton(onClick = { vm.removeVideoFolder(f) }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("✕") }
+                } }
+                TextButton(onClick = { videoPicker.launch(null) }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("➕ Add video folder") }
+            }
             var showBad by remember { mutableStateOf(false) }
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(PinkTint).padding(12.dp)) {
                 Text("⚠️ Damaged songs", fontWeight = FontWeight.Bold)

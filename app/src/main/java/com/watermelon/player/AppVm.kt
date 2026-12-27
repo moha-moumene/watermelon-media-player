@@ -130,8 +130,20 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     }
     fun removeLibFolder(p: String) { libFolders = libFolders - p; Library.saveFolders(getApplication(), libFolders); loadLibrary() }
 
+    var videoFolders by mutableStateOf(Library.videoFolders(app)); private set
+    fun addVideoFolder(uri: Uri) {
+        val p = Library.pathOfTree(uri) ?: run { message = "Could not read that folder"; return }
+        if (p !in videoFolders) { videoFolders = videoFolders + p; saveVideoFolders(); message = "Sharing videos from $p" }
+    }
+    fun removeVideoFolder(p: String) { videoFolders = videoFolders - p; saveVideoFolders() }
+    private fun saveVideoFolders() {
+        Library.saveVideoFolders(getApplication(), videoFolders)
+        viewModelScope.launch { Share.videos = withContext(Dispatchers.IO) { Library.scanVideos(getApplication()) } }
+    }
+
     fun loadLibrary() = viewModelScope.launch {
         val list = withContext(Dispatchers.IO) { Library.scan(getApplication()) }
+        Share.videos = withContext(Dispatchers.IO) { Library.scanVideos(getApplication()) }
         songs = list; Share.songs = list; Share.favs = favs; list.forEach { byKey[it.key] = it }; loaded = true; plVersion++
         val keys = list.map { it.key }.toSet()
         if (bad.any { it !in keys }) { bad = bad.filter { it in keys }.toSet(); saveBad() }

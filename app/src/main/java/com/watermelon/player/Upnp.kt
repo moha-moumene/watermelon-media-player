@@ -18,11 +18,13 @@ import java.util.concurrent.atomic.AtomicInteger
 object Share {
     @Volatile var songs: List<Song> = emptyList()
     @Volatile var favs: Set<String> = emptySet()
+    @Volatile var videos: List<Song> = emptyList()
     @Volatile var radio: List<Pair<String, String>> = emptyList() // favourite stations: name, stream URL
     @Volatile var onStopRadio: (() -> Unit)? = null
     fun ensure(ctx: Context) {
         if (radio.isEmpty()) radio = ctx.getSharedPreferences("wm", Context.MODE_PRIVATE).getString("radioFavUrls", "")!!
             .lineSequence().mapNotNull { l -> l.split('\t').takeIf { it.size == 2 }?.let { it[0] to it[1] } }.toList()
+        videos = try { Library.scanVideos(ctx) } catch (_: Exception) { emptyList() }
         if (songs.isEmpty()) songs = try { Library.scan(ctx) } catch (_: Exception) { emptyList() }
     }
 }
@@ -308,7 +310,7 @@ object Upnp {
             isCd && action == "GetSystemUpdateID" -> "<Id>1</Id>"
             isCd && action == "GetSearchCapabilities" -> "<SearchCaps></SearchCaps>"
             isCd && action == "GetSortCapabilities" -> "<SortCaps></SortCaps>"
-            !isCd && action == "GetProtocolInfo" -> "<Source>http-get:*:audio/mpeg:*,http-get:*:audio/flac:*,http-get:*:audio/mp4:*,http-get:*:audio/ogg:*,http-get:*:audio/x-wav:*</Source><Sink></Sink>"
+            !isCd && action == "GetProtocolInfo" -> "<Source>http-get:*:audio/mpeg:*,http-get:*:audio/flac:*,http-get:*:audio/mp4:*,http-get:*:audio/ogg:*,http-get:*:audio/x-wav:*,http-get:*:video/mp4:*,http-get:*:video/x-matroska:*,http-get:*:video/webm:*,http-get:*:video/3gpp:*</Source><Sink></Sink>"
             !isCd && action == "GetCurrentConnectionIDs" -> "<ConnectionIDs>0</ConnectionIDs>"
             else -> { reply(out, "text/xml; charset=\"utf-8\"", fault(), "500 Internal Server Error"); return }
         }
@@ -334,6 +336,17 @@ object Upnp {
             "<upnp:class>object.item.audioItem.musicTrack</upnp:class><res protocolInfo=\"http-get:*:$mime:*\" duration=\"%d:%02d:%02d\">${esc(url)}</res></item>".format(t / 3600, t / 60 % 60, t % 60)
     }
 
+    private fun videoItem(s: Song, parent: String): String {
+        val app = MediaServer.app
+        val ext = s.path?.substringAfterLast('.', "")?.lowercase()?.takeIf { it.length in 2..5 } ?: "mp4"
+        val mime = app.contentResolver.getType(s.uri)?.takeIf { it.startsWith("video") }
+            ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "video/mp4"
+        val url = MediaServer.urlFor(app, s.uri, mime, ext)
+        val t = s.durationMs / 1000
+        return "<item id=\"v:${esc(s.uri.lastPathSegment ?: "")}\" parentID=\"${esc(parent)}\" restricted=\"1\"><dc:title>${esc(s.title)}</dc:title>" +
+            "<upnp:class>object.item.videoItem</upnp:class><res protocolInfo=\"http-get:*:$mime:DLNA.ORG_OP=01;DLNA.ORG_CI=0\" duration=\"%d:%02d:%02d\">${esc(url)}</res></item>".format(t / 3600, t / 60 % 60, t % 60)
+    }
+
     private fun liveItem(): String {
         val url = "http://${MediaServer.localIp()}:${MediaServer.port}/live.aac"
         return "<item id=\"live\" parentID=\"0\" restricted=\"1\"><dc:title>▶ Now playing (live)</dc:title><upnp:class>object.item.audioItem.audioBroadcast</upnp:class>" +
@@ -349,16 +362,19 @@ object Upnp {
     private fun browse(id: String, flag: String, start: Int, count: Int): Triple<String, Int, Int> {
         val app = MediaServer.app; Share.ensure(app)
         val songs = Share.songs
+        val videos = Share.videos
         val favs = songs.filter { it.key in Share.favs }
         val folders = songs.filter { it.path != null }.groupBy { it.path!!.substringBeforeLast('/') }.toList()
             .sortedBy { it.first.substringAfterLast('/').lowercase() }
         val parts: List<String>
         if (flag == "BrowseMetadata") {
             val one = when {
-                id == "0" -> container("0", "-1", friendlyName, 5)
+                id == "0" -> container("0", "-1", friendlyName, if (videos.isEmpty()) 5 else 6)
                 id == "live" -> liveItem()
                 id == "radio" -> container("radio", "0", "Radio (favourites)", Share.radio.size)
                 id.startsWith("r:") -> id.substring(2).toIntOrNull()?.takeIf { it in Share.radio.indices }?.let { radioItem(it, "radio") }
+                id == "videos" -> container("videos", "0", "Videos", videos.size)
+                id.startsWith("v:") -> videos.firstOrNull { it.uri.lastPathSegment == id.substring(2) }?.let { videoItem(it, "videos") }
                 id == "songs" -> container("songs", "0", "All songs", songs.size)
                 id == "favs" -> container("favs", "0", "Favourites", favs.size)
                 id == "folders" -> container("folders", "0", "Folders", folders.size)
@@ -369,7 +385,8 @@ object Upnp {
             parts = listOfNotNull(one)
         } else {
             parts = when {
-                id == "0" -> listOf(liveItem(), container("songs", "0", "All songs", songs.size), container("favs", "0", "Favourites", favs.size), container("folders", "0", "Folders", folders.size), container("radio", "0", "Radio (favourites)", Share.radio.size))
+                id == "0" -> listOf(liveItem(), container("songs", "0", "All songs", songs.size), container("favs", "0", "Favourites", favs.size), container("folders", "0", "Folders", folders.size), container("radio", "0", "Radio (favourites)", Share.radio.size)) + (if (videos.isEmpty()) emptyList() else listOf(container("videos", "0", "Videos", videos.size)))
+                id == "videos" -> videos.let { l -> l.slice(page(l.size, start, count)).map { videoItem(it, "videos") } }.also { return wrap(it, videos.size) }
                 id == "radio" -> Share.radio.indices.map { radioItem(it, "radio") }
                 id == "songs" -> songs.map { it }.let { l -> l.slice(page(l.size, start, count)).map { item(it, "songs") } }.also { return wrap(it, songs.size) }
                 id == "favs" -> favs.let { l -> l.slice(page(l.size, start, count)).map { item(it, "favs") } }.also { return wrap(it, favs.size) }

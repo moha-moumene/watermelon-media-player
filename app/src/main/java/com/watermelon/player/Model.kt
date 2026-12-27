@@ -32,6 +32,26 @@ object Library {
         return scanAll(ctx).let { l -> if (allowed.isEmpty()) l else l.filter { s -> s.path != null && allowed.any { s.path.startsWith(it) } } }
     }
 
+    fun videoFolders(ctx: Context): List<String> = prefs(ctx).getString("videoFolders", "")!!.lines().filter { it.isNotBlank() }
+    fun saveVideoFolders(ctx: Context, l: List<String>) = prefs(ctx).edit().putString("videoFolders", l.joinToString("\n")).apply()
+
+    /** Videos inside the folders chosen for sharing. No folder chosen = nothing shared. */
+    fun scanVideos(ctx: Context): List<Song> {
+        val allowed = videoFolders(ctx).map { it.trimEnd('/') + "/" }
+        if (allowed.isEmpty()) return emptyList()
+        val out = ArrayList<Song>()
+        val proj = arrayOf(MediaStore.Video.Media._ID, MediaStore.Video.Media.TITLE, MediaStore.Video.Media.DURATION, MediaStore.Video.Media.DATA)
+        ctx.contentResolver.query(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, proj, null, null, "${MediaStore.Video.Media.TITLE} COLLATE NOCASE")?.use { c ->
+            while (c.moveToNext()) {
+                val path = c.getString(3) ?: continue
+                if (allowed.none { path.startsWith(it) }) continue
+                out += Song(ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, c.getLong(0)),
+                    c.getString(1) ?: File(path).nameWithoutExtension, "", "", c.getLong(2), path)
+            }
+        }
+        return out
+    }
+
     private fun scanAll(ctx: Context): List<Song> {
         val out = ArrayList<Song>()
         val proj = arrayOf(

@@ -30,7 +30,7 @@ class MainActivity : ComponentActivity() {
 
     private fun requestAccess() {
         val p = mutableListOf(audioPerm)
-        if (Build.VERSION.SDK_INT >= 33) p += Manifest.permission.POST_NOTIFICATIONS
+        if (Build.VERSION.SDK_INT >= 33) { p += Manifest.permission.POST_NOTIFICATIONS; p += Manifest.permission.READ_MEDIA_VIDEO }
         askPerms.launch(p.toTypedArray())
     }
 }
