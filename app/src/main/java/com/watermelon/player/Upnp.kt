@@ -53,10 +53,12 @@ object MediaServer {
     private val radios = ConcurrentHashMap<Int, String>()
     private val radioIds = ConcurrentHashMap<String, Int>()
     /** Radio streams are relayed through the phone: renderers often cannot do HTTPS, redirects or ICY metadata. */
-    fun urlForRadio(ctx: Context, url: String): String {
+    fun urlForRadio(ctx: Context, url: String, codec: String = ""): String {
         start(ctx)
         val id = radioIds.getOrPut(url) { counter.incrementAndGet().also { radios[it] = url } }
-        return "http://${localIp()}:$port/r/$id.mp3"
+        val c = codec.lowercase().ifEmpty { url.substringBefore('?').substringAfterLast('.', "").lowercase() }
+        val ext = when { c.contains("aac") -> "aac"; c.contains("ogg") || c.contains("opus") -> "ogg"; else -> "mp3" }
+        return "http://${localIp()}:$port/r/$id.$ext"
     }
 
     fun localIp(): String {
@@ -67,20 +69,27 @@ object MediaServer {
     }
 
     private fun relay(src: String, method: String, out: OutputStream) {
+        // Follow redirects by hand (http <-> https); exactly one connection to the station per client.
         var u = src; var c: HttpURLConnection? = null
-        repeat(5) {
-            c = (URL(u).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8000; readTimeout = 15000; instanceFollowRedirects = false
-                setRequestProperty("User-Agent", "WatermelonPlayer")
+        for (hop in 0 until 6) {
+            val cn = (URL(u).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 8000; readTimeout = 20000; instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "WatermelonPlayer/1.0"); setRequestProperty("Accept", "*/*")
             }
-            val code = c!!.responseCode
-            if (code in 300..399) { u = URL(URL(u), c!!.getHeaderField("Location") ?: return@repeat).toString(); c!!.disconnect() } else return@repeat
+            val code = try { cn.responseCode } catch (e: Exception) { cn.disconnect(); throw e }
+            val loc = cn.getHeaderField("Location")
+            if (code in 300..399 && loc != null) { u = URL(URL(u), loc).toString(); cn.disconnect(); continue }
+            c = cn; break
         }
-        val cn = c ?: return
-        if (cn.responseCode >= 300) { out.write("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()); return }
-        val type = cn.contentType?.takeIf { it.startsWith("audio") || it.contains("ogg") } ?: "audio/mpeg"
-        out.write(("HTTP/1.1 200 OK\r\nContent-Type: $type\r\nConnection: close\r\nicy-name: radio\r\n" +
-            "transferMode.dlna.org: Streaming\r\ncontentFeatures.dlna.org: DLNA.ORG_OP=00;DLNA.ORG_CI=0\r\n\r\n").toByteArray())
+        val cn = c
+        if (cn == null || cn.responseCode >= 300) {
+            cn?.disconnect()
+            out.write("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()); return
+        }
+        val type = cn.contentType?.substringBefore(';')?.trim()?.takeIf { it.startsWith("audio/") || it.contains("ogg") } ?: "audio/mpeg"
+        out.write(("HTTP/1.1 200 OK\r\nContent-Type: $type\r\nConnection: close\r\nCache-Control: no-cache\r\nicy-name: radio\r\n" +
+            "transferMode.dlna.org: Streaming\r\ncontentFeatures.dlna.org: DLNA.ORG_OP=00;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000\r\n\r\n").toByteArray())
+        out.flush()
         if (method == "HEAD") { cn.disconnect(); return }
         try {
             cn.inputStream.use { ins -> val buf = ByteArray(16 * 1024); while (true) { val n = ins.read(buf); if (n < 0) break; out.write(buf, 0, n); out.flush() } }
@@ -318,7 +327,7 @@ object Upnp {
     private fun radioItem(i: Int, parent: String): String {
         val (name, url) = Share.radio[i]; val u = MediaServer.urlForRadio(MediaServer.app, url)
         return "<item id=\"r:$i\" parentID=\"$parent\" restricted=\"1\"><dc:title>${esc(name)}</dc:title><upnp:class>object.item.audioItem.audioBroadcast</upnp:class>" +
-            "<res protocolInfo=\"http-get:*:audio/mpeg:*\">${esc(u)}</res></item>"
+            "<res protocolInfo=\"http-get:*:audio/mpeg:DLNA.ORG_PN=MP3;DLNA.ORG_OP=00;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000\">${esc(u)}</res></item>"
     }
 
     private fun browse(id: String, flag: String, start: Int, count: Int): Triple<String, Int, Int> {

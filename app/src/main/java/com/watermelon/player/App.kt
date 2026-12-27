@@ -552,6 +552,18 @@ fun RadioTab(vm: AppVm) {
     if (pick) CountryPicker(vm) { pick = false }
     var q by rememberSaveable { mutableStateOf("") }
     var onlyFav by rememberSaveable { mutableStateOf(false) }
+    var dlnaFor by remember { mutableStateOf<RadioStation?>(null) }
+    dlnaFor?.let { st -> AlertDialog(
+        onDismissRequest = { dlnaFor = null }, confirmButton = { TextButton(onClick = { dlnaFor = null }) { Text("Close") } },
+        title = { Text("📺 ${st.name} on DLNA") },
+        text = { Column {
+            Text("Streams this station to the DLNA player only. The phone keeps playing whatever it is playing.", fontSize = 12.sp)
+            if (vm.scanning) Row(verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp)); Text("Looking for renderers…") }
+            else if (vm.renderers.isEmpty()) Text("No players found. Make sure they are on, then refresh.")
+            vm.renderers.forEach { r -> TextButton(onClick = { vm.castRadio(st, r); dlnaFor = null }) { Text("📺 ${r.name}") } }
+            if (!vm.scanning) TextButton(onClick = { vm.scanRenderers() }) { Text("↻ Refresh") }
+        } }
+    ) }
     val shown = remember(vm.stations, q, onlyFav, vm.radioFavs) {
         vm.stations.filter { (!onlyFav || it.name in vm.radioFavs) && (q.isBlank() || it.name.contains(q, true)) }
             .let { l -> if (onlyFav) l else l.sortedByDescending { it.name in vm.radioFavs } }
@@ -563,6 +575,10 @@ fun RadioTab(vm: AppVm) {
             Spacer(Modifier.width(6.dp))
             ToggleBtn(if (onlyFav) "❤️" else "🤍", onlyFav) { onlyFav = !onlyFav }
         }
+        vm.radioOnDlna?.let { n -> Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("📺 ${vm.radioRenderer?.name ?: ""}: $n", Modifier.weight(1f), fontSize = 12.sp, color = RindGreen, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            TextButton(onClick = vm::stopRadioDlna) { Text("⏹ Stop") }
+        } }
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             vm.favCountries.forEach { cc ->
                 FilterChip(selected = cc in vm.activeCountries, onClick = { vm.toggleActiveCountry(cc) }, modifier = Modifier.height(30.dp), label = { Text("${Radio.flag(cc)} ${Radio.countryName(cc)}", fontSize = 12.sp) })
@@ -581,6 +597,10 @@ fun RadioTab(vm: AppVm) {
                     Column(Modifier.fillMaxWidth().clickable { vm.playStation(st, shown) }.padding(horizontal = 12.dp, vertical = 3.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(st.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("📺", fontSize = 17.sp, modifier = Modifier.clickable {
+                                val r = vm.radioRenderer
+                                if (r != null) vm.castRadio(st, r) else { dlnaFor = st; vm.scanRenderers() }
+                            }.padding(4.dp))
                             Text(if (st.name in vm.radioFavs) "❤️" else "🤍", fontSize = 17.sp, modifier = Modifier.clickable { vm.toggleRadioFav(st) }.padding(4.dp))
                         }
                         if (st.variants.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

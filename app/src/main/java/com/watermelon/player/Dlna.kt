@@ -67,10 +67,10 @@ object Dlna {
         c.disconnect()
     }
 
-    suspend fun cast(r: Renderer, url: String, title: String, artist: String, mime: String) = withContext(Dispatchers.IO) {
+    suspend fun cast(r: Renderer, url: String, title: String, artist: String, mime: String, cls: String = "object.item.audioItem.musicTrack") = withContext(Dispatchers.IO) {
         val didl = "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" " +
             "xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\"><item id=\"1\" parentID=\"0\" restricted=\"1\"><dc:title>${esc(title)}</dc:title>" +
-            "<upnp:artist>${esc(artist)}</upnp:artist><upnp:class>object.item.audioItem.musicTrack</upnp:class>" +
+            "<upnp:artist>${esc(artist)}</upnp:artist><upnp:class>$cls</upnp:class>" +
             "<res protocolInfo=\"http-get:*:$mime:*\">${esc(url)}</res></item></DIDL-Lite>"
         runCatching { soap(r, "Stop", "<InstanceID>0</InstanceID>") }
         soap(r, "SetAVTransportURI", "<InstanceID>0</InstanceID><CurrentURI>${esc(url)}</CurrentURI><CurrentURIMetaData>${esc(didl)}</CurrentURIMetaData>")

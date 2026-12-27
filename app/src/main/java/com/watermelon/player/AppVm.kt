@@ -321,6 +321,25 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         message = "Exported \"$name.m3u\""
     }
 
+    // ---- radio on DLNA, independent of the phone's own playback
+    var radioRenderer by mutableStateOf<Renderer?>(null); private set
+    var radioOnDlna by mutableStateOf<String?>(null); private set
+    fun chooseRadioRenderer(r: Renderer) { radioRenderer = r }
+    /** Send a station straight to the renderer through the phone's relay; the phone's player is not touched. */
+    fun castRadio(st: RadioStation, r: Renderer? = radioRenderer) {
+        val rr = r ?: return
+        radioRenderer = rr
+        val v = st.variants[variantIndex(st)]; val app = getApplication<Application>()
+        viewModelScope.launch {
+            try {
+                val url = withContext(Dispatchers.IO) { MediaServer.urlForRadio(app, v.url, v.codec) }
+                Dlna.cast(rr, url, st.name, "📻 ${v.label}", "audio/mpeg", "object.item.audioItem.audioBroadcast")
+                radioOnDlna = st.name
+            } catch (e: Exception) { message = "Radio cast failed: ${e.message}"; radioOnDlna = null }
+        }
+    }
+    fun stopRadioDlna() { val r = radioRenderer; radioOnDlna = null; radioRenderer = null; if (r != null) viewModelScope.launch { Dlna.stop(r) } }
+
     // ---- DLNA
     fun scanRenderers() = viewModelScope.launch {
         scanning = true
