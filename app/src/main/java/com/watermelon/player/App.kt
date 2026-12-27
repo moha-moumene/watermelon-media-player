@@ -503,9 +503,21 @@ fun SettingsDialog(vm: AppVm, dismiss: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Share music + favourite radio (DLNA)", fontWeight = FontWeight.Bold)
-                    Text(if (vm.sharing) "Server \"${Upnp.friendlyName}\": ${Upnp.status}" else "Off", fontSize = 12.sp)
+                    Text(if (vm.sharing) "Server \"${Upnp.friendlyName}\": ${Upnp.status}" + (if (vm.shareEnd > 0) "\nStops at " + java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(vm.shareEnd)) else "\nNo time limit") else "Off", fontSize = 12.sp)
                 }
-                Switch(vm.sharing, { vm.enableSharing(it) }, colors = SwitchDefaults.colors(checkedTrackColor = RindGreen))
+                var askHours by remember { mutableStateOf(false) }
+                if (askHours) AlertDialog(
+                    onDismissRequest = { askHours = false }, confirmButton = {},
+                    title = { Text("📡 Keep sharing on for how long?") },
+                    text = { Column {
+                        Text("When the time is up the DLNA server stops, streams to other devices end, and music plays on the phone only.", fontSize = 12.sp)
+                        listOf(1 to "1 hour", 3 to "3 hours", 6 to "6 hours (recommended)", 12 to "12 hours").forEach { (h, l) ->
+                            TextButton(onClick = { vm.enableSharing(true, h); askHours = false }) { Text(l, fontWeight = if (h == 6) FontWeight.Bold else FontWeight.Normal) } }
+                        TextButton(onClick = { vm.enableSharing(true, 0); askHours = false }) { Text("♾ Indefinitely") }
+                        Text("⚠️ Without a limit the phone keeps streaming and the Wi-Fi awake. Keep it plugged in to avoid draining the battery.", fontSize = 12.sp, color = MelonRed)
+                    } }
+                )
+                Switch(vm.sharing, { if (it) askHours = true else vm.enableSharing(false) }, colors = SwitchDefaults.colors(checkedTrackColor = RindGreen))
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {

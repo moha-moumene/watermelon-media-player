@@ -103,6 +103,12 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         player.addListener(listener)
         State.notice = { msg -> message = msg }
         Share.onStopRadio = { stopRadioDlna() }
+        Share.onStopped = { expired ->
+            sharing = false; shareEnd = 0L
+            if (casting != null) stopCasting()
+            if (radioOnDlna != null) stopRadioDlna()
+            if (expired) message = "DLNA sharing stopped (time limit reached). The phone still plays locally."
+        }
         State.badSong = { k -> flagBad(k) }
         player.volume = 1f // a previous cast session (DLNA only) may have left the shared player muted
         syncRadioShare()
@@ -381,13 +387,29 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { Dlna.stop(r) }
     }
     // ---- background / sharing
-    fun enableSharing(on: Boolean) {
-        sharing = on; prefs.edit().putBoolean("share", on).apply()
+    /** 0 = no time limit. Default is 6 hours: a forgotten server must not drain the battery. */
+    var shareEnd by mutableLongStateOf(prefs.getLong("shareEnd", 0L)); private set
+    fun enableSharing(on: Boolean, hours: Int = 6, resume: Boolean = false) {
         val app = getApplication<Application>()
-        if (on) androidx.core.content.ContextCompat.startForegroundService(app, Intent(app, ShareService::class.java))
-        else app.startService(Intent(app, ShareService::class.java).setAction("stop"))
+        sharing = on; prefs.edit().putBoolean("share", on).apply()
+        if (on) {
+            if (!resume) { shareEnd = if (hours <= 0) 0L else System.currentTimeMillis() + hours * 3_600_000L; prefs.edit().putLong("shareEnd", shareEnd).apply() }
+            androidx.core.content.ContextCompat.startForegroundService(app, Intent(app, ShareService::class.java))
+        } else {
+            shareEnd = 0L
+            if (casting != null) stopCasting()
+            if (radioOnDlna != null) stopRadioDlna()
+            app.startService(Intent(app, ShareService::class.java).setAction("stop"))
+        }
     }
-    fun startSharingIfEnabled() { if (sharing) enableSharing(true) }
+    fun startSharingIfEnabled() {
+        if (!sharing) return
+        // An old install had no limit stored: give it the default 6 h from now.
+        if (!prefs.contains("shareEnd")) { enableSharing(true, 6); return }
+        val end = prefs.getLong("shareEnd", 0L)
+        if (end in 1..System.currentTimeMillis()) { enableSharing(false); message = "DLNA sharing stopped (time limit reached)."; return }
+        shareEnd = end; enableSharing(true, resume = true)
+    }
     fun finishSetup(share: Boolean) { setupDone = true; prefs.edit().putBoolean("setup", true).apply(); enableSharing(share) }
     private fun castCurrent() {
         val r = casting ?: return; val s = current ?: return

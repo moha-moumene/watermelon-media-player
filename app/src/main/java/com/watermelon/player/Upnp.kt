@@ -21,6 +21,8 @@ object Share {
     @Volatile var videos: List<Song> = emptyList()
     @Volatile var radio: List<Pair<String, String>> = emptyList() // favourite stations: name, stream URL
     @Volatile var onStopRadio: (() -> Unit)? = null
+    /** Sharing was stopped (button, notification or timeout); the argument is true when the timeout ran out. */
+    @Volatile var onStopped: ((Boolean) -> Unit)? = null
     fun ensure(ctx: Context) {
         if (radio.isEmpty()) radio = ctx.getSharedPreferences("wm", Context.MODE_PRIVATE).getString("radioFavUrls", "")!!
             .lineSequence().mapNotNull { l -> l.split('\t').takeIf { it.size == 2 }?.let { it[0] to it[1] } }.toList()
@@ -38,14 +40,23 @@ object MediaServer {
     lateinit var app: Context
     val port get() = server?.localPort ?: 0
 
+    private val clients = java.util.Collections.newSetFromMap(ConcurrentHashMap<Socket, Boolean>())
+
     @Synchronized fun start(ctx: Context) {
         app = ctx.applicationContext
         if (server != null) return
         val s = ServerSocket(0)
         server = s
         Thread {
-            while (!s.isClosed) try { val c = s.accept(); Thread { serve(c) }.start() } catch (_: Exception) {}
+            while (!s.isClosed) try { val c = s.accept(); clients += c; Thread { try { serve(c) } finally { clients -= c } }.start() } catch (_: Exception) {}
         }.start()
+    }
+
+    /** Stop listening and cut every open stream (live, radio, files) at once. */
+    @Synchronized fun shutdown() {
+        runCatching { server?.close() }; server = null
+        clients.toList().forEach { runCatching { it.close() } }
+        clients.clear()
     }
 
     fun urlFor(ctx: Context, uri: Uri, mime: String, ext: String): String {
@@ -230,6 +241,9 @@ object Upnp {
             status = "Running at $addr, but not announced (${e.message ?: "multicast port 1900 unavailable"}). Add it by IP in other apps"
         }
     }
+
+    /** Sharing off: unannounce, stop the server and cut every client that is still streaming. */
+    fun shutdownAll() { stop(); MediaServer.shutdown() }
 
     @Synchronized fun stop() {
         if (!enabled) return
