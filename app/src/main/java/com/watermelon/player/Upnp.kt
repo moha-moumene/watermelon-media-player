@@ -1,6 +1,7 @@
 package com.watermelon.player
 
 import android.content.Context
+import android.content.Intent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import android.net.Uri
@@ -18,6 +19,7 @@ object Share {
     @Volatile var songs: List<Song> = emptyList()
     @Volatile var favs: Set<String> = emptySet()
     @Volatile var radio: List<Pair<String, String>> = emptyList() // favourite stations: name, stream URL
+    @Volatile var onStopRadio: (() -> Unit)? = null
     fun ensure(ctx: Context) {
         if (radio.isEmpty()) radio = ctx.getSharedPreferences("wm", Context.MODE_PRIVATE).getString("radioFavUrls", "")!!
             .lineSequence().mapNotNull { l -> l.split('\t').takeIf { it.size == 2 }?.let { it[0] to it[1] } }.toList()
@@ -66,6 +68,17 @@ object MediaServer {
             .sortedBy { if (it.name.startsWith("wlan")) 0 else 1 }
             .flatMap { it.inetAddresses.toList() }
         return (addrs.firstOrNull { it is Inet4Address && it.isSiteLocalAddress } ?: addrs.firstOrNull { it is Inet4Address })?.hostAddress ?: "127.0.0.1"
+    }
+
+    private val relaySockets = java.util.Collections.newSetFromMap(ConcurrentHashMap<Socket, Boolean>())
+    val activeRelays get() = relaySockets.size
+    /** Called when the last/first radio relay starts or ends so the UI can show a persistent "radio is streaming" notification. */
+    fun stopAllRelays() { relaySockets.toList().forEach { runCatching { it.close() } } }
+    private fun relayChanged() {
+        val a = if (::app.isInitialized) app else return
+        if (relaySockets.isNotEmpty()) runCatching {
+            androidx.core.content.ContextCompat.startForegroundService(a, Intent(a, RadioRelayService::class.java).putExtra("n", relaySockets.size))
+        } else runCatching { a.stopService(Intent(a, RadioRelayService::class.java)) }
     }
 
     private fun relay(src: String, method: String, out: OutputStream) {
@@ -122,7 +135,10 @@ object MediaServer {
             Regex("/r/(\\d+)").find(path)?.groupValues?.get(1)?.toInt()?.let { rid ->
                 val src = radios[rid]
                 if (src == null) { out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()); return }
-                relay(src, method, out); return
+                if (method == "HEAD") { relay(src, method, out); return }
+                relaySockets += sock; relayChanged()
+                try { relay(src, method, out) } finally { relaySockets -= sock; relayChanged() }
+                return
             }
             val id = Regex("/t/(\\d+)").find(path)?.groupValues?.get(1)?.toInt()
             val item = id?.let { items[it] }

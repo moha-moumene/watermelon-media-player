@@ -102,6 +102,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     init {
         player.addListener(listener)
         State.notice = { msg -> message = msg }
+        Share.onStopRadio = { stopRadioDlna() }
         State.badSong = { k -> flagBad(k) }
         player.volume = 1f // a previous cast session (DLNA only) may have left the shared player muted
         syncRadioShare()
