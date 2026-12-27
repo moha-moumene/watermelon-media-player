@@ -514,6 +514,16 @@ fun SettingsDialog(vm: AppVm, dismiss: () -> Unit) {
                 }
                 Switch(vm.ignoreFocus, { vm.updateIgnoreFocus(it) }, colors = SwitchDefaults.colors(checkedTrackColor = RindGreen))
             }
+            val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(vm::addLibFolder) }
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(PinkTint).padding(12.dp)) {
+                Text("📁 Music folders", fontWeight = FontWeight.Bold)
+                Text(if (vm.libFolders.isEmpty()) "None chosen: the player sees all music on the phone. Add folders to limit it to just those (also what DLNA shares)." else "Only these folders are used:", fontSize = 12.sp, color = Muted)
+                vm.libFolders.forEach { f -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(f.removePrefix("/storage/emulated/0/"), Modifier.weight(1f), fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    TextButton(onClick = { vm.removeLibFolder(f) }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("✕") }
+                } }
+                TextButton(onClick = { folderPicker.launch(null) }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("➕ Add folder") }
+            }
             var showBad by remember { mutableStateOf(false) }
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(PinkTint).padding(12.dp)) {
                 Text("⚠️ Damaged songs", fontWeight = FontWeight.Bold)

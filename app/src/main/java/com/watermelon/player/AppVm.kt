@@ -123,6 +123,13 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     fun stop() { player.stop(); isPlaying = false }
     override fun onCleared() { player.removeListener(listener); handler.removeCallbacks(sleepRunnable) }
 
+    var libFolders by mutableStateOf(Library.folders(app)); private set
+    fun addLibFolder(uri: Uri) {
+        val p = Library.pathOfTree(uri) ?: run { message = "Could not read that folder"; return }
+        if (p !in libFolders) { libFolders = libFolders + p; Library.saveFolders(getApplication(), libFolders); loadLibrary(); message = "Added $p" }
+    }
+    fun removeLibFolder(p: String) { libFolders = libFolders - p; Library.saveFolders(getApplication(), libFolders); loadLibrary() }
+
     fun loadLibrary() = viewModelScope.launch {
         val list = withContext(Dispatchers.IO) { Library.scan(getApplication()) }
         songs = list; Share.songs = list; Share.favs = favs; list.forEach { byKey[it.key] = it }; loaded = true; plVersion++

@@ -14,7 +14,25 @@ data class Song(
 }
 
 object Library {
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("wm", Context.MODE_PRIVATE)
+    /** Folders the user chose (absolute paths). Empty = the whole library. */
+    fun folders(ctx: Context): List<String> = prefs(ctx).getString("libFolders", "")!!.lines().filter { it.isNotBlank() }
+    fun saveFolders(ctx: Context, l: List<String>) = prefs(ctx).edit().putString("libFolders", l.joinToString("\n")).apply()
+
+    /** Turn a folder-picker tree Uri into a real path, e.g. primary:Music/Rai -> /storage/emulated/0/Music/Rai. */
+    fun pathOfTree(uri: Uri): String? {
+        val id = android.provider.DocumentsContract.getTreeDocumentId(uri) ?: return null
+        val vol = id.substringBefore(':'); val rel = id.substringAfter(':', "").trim('/')
+        val root = if (vol == "primary") "/storage/emulated/0" else "/storage/$vol"
+        return if (rel.isEmpty()) root else "$root/$rel"
+    }
+
     fun scan(ctx: Context): List<Song> {
+        val allowed = folders(ctx).map { it.trimEnd('/') + "/" }
+        return scanAll(ctx).let { l -> if (allowed.isEmpty()) l else l.filter { s -> s.path != null && allowed.any { s.path.startsWith(it) } } }
+    }
+
+    private fun scanAll(ctx: Context): List<Song> {
         val out = ArrayList<Song>()
         val proj = arrayOf(
             MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST,
