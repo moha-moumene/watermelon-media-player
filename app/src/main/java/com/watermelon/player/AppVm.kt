@@ -307,7 +307,37 @@ class AppVm(app: Application) : AndroidViewModel(app) {
             androidx.core.content.ContextCompat.startForegroundService(app, Intent(app, DuckService::class.java))
         else app.stopService(Intent(app, DuckService::class.java))
     }
-    val favSongs get() = songs.filter { it.key in favs }
+    // favourites keep an order the user can change; `favs` stays a set because the car and DLNA read it
+    private var favOrder by mutableStateOf(prefs.getString("favOrder", "")!!.lines().filter { it.isNotBlank() })
+    val favSongs: List<Song> get() {
+        val bySong = songs.filter { it.key in favs }.associateBy { it.key }
+        val ordered = favOrder.mapNotNull { bySong[it] }
+        val seen = ordered.map { it.key }.toSet()
+        return ordered + bySong.values.filter { it.key !in seen }
+    }
+    fun moveFav(key: String, delta: Int) {
+        val keys = favSongs.map { it.key }.toMutableList()
+        val i = keys.indexOf(key); val j = i + delta
+        if (i < 0 || j !in keys.indices) return
+        keys[i] = keys[j].also { keys[j] = keys[i] }
+        favOrder = keys; prefs.edit().putString("favOrder", keys.joinToString("\n")).apply()
+    }
+    fun saveFavsAsPlaylist(name: String) {
+        val n = createPlaylist(name); addAllToPlaylist(n, favSongs)
+    }
+
+    // ---- star ratings (1-5)
+    var ratings by mutableStateOf(
+        prefs.getString("ratings", "")!!.lineSequence().mapNotNull { l -> l.split('\t').takeIf { it.size == 2 }?.let { it[0] to (it[1].toIntOrNull() ?: 0) } }.filter { it.second in 1..5 }.toMap()
+    ); private set
+    fun rating(s: Song) = ratings[s.key] ?: 0
+    fun setRating(s: Song, stars: Int) {
+        ratings = if (stars in 1..5) ratings + (s.key to stars) else ratings - s.key
+        prefs.edit().putString("ratings", ratings.entries.joinToString("\n") { "${it.key}\t${it.value}" }).apply()
+    }
+    /** Rated songs, best first. Smart shuffle: 5-star songs are much more likely to come early than 1-star ones. */
+    fun ratedSongs(minStars: Int) = songs.filter { rating(it) >= minStars.coerceAtLeast(1) }.sortedByDescending { rating(it) }
+    fun smartShuffle(list: List<Song>): List<Song> = list.sortedByDescending { Math.pow(Math.random(), 1.0 / rating(it).coerceAtLeast(1)) }
 
     // ---- playback
     private fun item(s: Song) = MediaItem.Builder().setUri(s.uri).setMediaId(s.key)

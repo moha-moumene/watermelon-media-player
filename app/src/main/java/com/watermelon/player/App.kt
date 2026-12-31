@@ -116,8 +116,12 @@ fun SongsTab(vm: AppVm, allSongs: List<Song>, searchable: Boolean, requestAccess
     var mode by rememberSaveable { mutableIntStateOf(0) }
     var sel by rememberSaveable { mutableStateOf<String?>(null) }
     BackHandler(searchable && sel != null) { sel = null }
-    val list = remember(allSongs, mode, sel) {
+    var saveFavs by remember { mutableStateOf(false) }
+    var plName by remember { mutableStateOf("") }
+    var minStars by rememberSaveable { mutableIntStateOf(1) }
+    val list = remember(allSongs, mode, sel, minStars, vm.ratings) {
         when {
+            searchable && mode == 3 -> allSongs.filter { vm.rating(it) >= minStars }.sortedByDescending { vm.rating(it) }
             !searchable || sel == null -> allSongs
             mode == 1 -> allSongs.filter { it.artist == sel }
             mode == 2 -> allSongs.filter { it.album == sel }
@@ -125,7 +129,7 @@ fun SongsTab(vm: AppVm, allSongs: List<Song>, searchable: Boolean, requestAccess
         }
     }
     val shown = remember(list, q) { if (q.isBlank()) list else list.filter { it.title.contains(q, true) || it.artist.contains(q, true) || it.album.contains(q, true) } }
-    if (searchable && mode != 0 && sel == null) {
+    if (searchable && (mode == 1 || mode == 2) && sel == null) {
         // Group list: artists, or albums with their artist.
         val groups = remember(allSongs, mode) {
             if (mode == 1) allSongs.groupBy { it.artist }.map { (k, v) -> Triple(k, k, "${v.size} songs") }
@@ -134,9 +138,13 @@ fun SongsTab(vm: AppVm, allSongs: List<Song>, searchable: Boolean, requestAccess
                 val by = if (artists.size == 1) artists[0] else "Various artists"
                 Triple(k, k, "$by  ·  ${v.size} songs")
             }
-        }.sortedBy { it.first.lowercase() }
+        }.sortedBy { it.first.lowercase() }.filter { q.isBlank() || it.first.contains(q, true) || it.third.contains(q, true) }
         Column(Modifier.fillMaxSize()) {
             SongsModeChips(mode) { mode = it; sel = null }
+            OutlinedTextField(
+                q, { q = it }, Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), singleLine = true,
+                placeholder = { Text(if (mode == 1) "🔍 Search artists" else "🔍 Search albums or artists", fontSize = 14.sp) }, shape = RoundedCornerShape(20.dp), textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp)
+            )
             if (groups.isEmpty()) Text("Nothing to show.", Modifier.padding(16.dp))
             LazyColumn(Modifier.fillMaxSize()) {
                 items(groups, key = { it.first }) { (key, title, sub) ->
@@ -166,6 +174,10 @@ fun SongsTab(vm: AppVm, allSongs: List<Song>, searchable: Boolean, requestAccess
                 }
             }
         }
+        if (searchable && mode == 3) Row(Modifier.padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Show", fontSize = 12.sp, color = Muted)
+            listOf(1 to "★ all", 3 to "★3+", 4 to "★4+", 5 to "★5").forEach { (n, l) -> FilterChip(selected = minStars == n, onClick = { minStars = n }, label = { Text(l, fontSize = 12.sp) }) }
+        }
         if (searchable) OutlinedTextField(
             q, { q = it }, Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), singleLine = true,
             placeholder = { Text("🔍 Search songs", fontSize = 14.sp) }, shape = RoundedCornerShape(20.dp), textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp)
@@ -176,6 +188,7 @@ fun SongsTab(vm: AppVm, allSongs: List<Song>, searchable: Boolean, requestAccess
                 Text(
                     when {
                         !searchable -> "No favourites yet. Tap the heart next to a song!"
+                        mode == 3 -> "No rated songs yet. Use ⋮ → ⭐ Rate on a song."
                         !vm.loaded -> "Allow audio access to see your music."
                         else -> "No songs found."
                     }, color = Seed
@@ -185,21 +198,35 @@ fun SongsTab(vm: AppVm, allSongs: List<Song>, searchable: Boolean, requestAccess
         } else {
             if (!searchable || q.isBlank()) Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { vm.play(shown, 0) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp), modifier = Modifier.height(32.dp)) { Text("▶ Play all", fontSize = 13.sp) }
-                OutlinedButton(onClick = { vm.player.shuffleModeEnabled = true; vm.play(shown, (shown.indices).random()) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp), modifier = Modifier.height(32.dp)) { Text("🔀 Shuffle", fontSize = 13.sp) }
+                if (searchable && mode == 3) OutlinedButton(onClick = { vm.player.shuffleModeEnabled = false; vm.play(vm.smartShuffle(shown), 0) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp), modifier = Modifier.height(32.dp)) { Text("⭐ Play by stars", fontSize = 13.sp) }
+                else OutlinedButton(onClick = { vm.player.shuffleModeEnabled = true; vm.play(shown, (shown.indices).random()) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp), modifier = Modifier.height(32.dp)) { Text("🔀 Shuffle", fontSize = 13.sp) }
+                if (!searchable) OutlinedButton(onClick = { saveFavs = true }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp), modifier = Modifier.height(32.dp)) { Text("📃 Save as playlist", fontSize = 13.sp) }
             }
             LazyColumn(Modifier.fillMaxSize()) {
                 itemsIndexed(shown, key = { _, s -> s.key }) { i, s ->
-                    SongRow(vm, s, onPlay = { vm.play(shown, i) }, onAdd = { onAdd(s) })
+                    SongRow(vm, s, onPlay = { vm.play(shown, i) }, onAdd = { onAdd(s) }) {
+                        if (!searchable && q.isBlank()) {
+                            TextButton(onClick = { vm.moveFav(s.key, -1) }, enabled = i > 0, contentPadding = PaddingValues(2.dp), modifier = Modifier.defaultMinSize(28.dp)) { Text("▲", color = Seed) }
+                            TextButton(onClick = { vm.moveFav(s.key, 1) }, enabled = i < shown.size - 1, contentPadding = PaddingValues(2.dp), modifier = Modifier.defaultMinSize(28.dp)) { Text("▼", color = Seed) }
+                        }
+                    }
                 }
             }
         }
     }
+    if (saveFavs) AlertDialog(
+        onDismissRequest = { saveFavs = false },
+        title = { Text("Save favourites as a playlist") },
+        text = { OutlinedTextField(plName, { plName = it }, singleLine = true, label = { Text("Playlist name") }) },
+        confirmButton = { TextButton(enabled = plName.isNotBlank(), onClick = { vm.saveFavsAsPlaylist(plName); plName = ""; saveFavs = false }) { Text("Create") } },
+        dismissButton = { TextButton(onClick = { saveFavs = false }) { Text("Cancel") } }
+    )
 }
 
 @Composable
 fun SongsModeChips(mode: Int, set: (Int) -> Unit) {
     Row(Modifier.padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf("🎵 All", "🎤 Artists", "💿 Albums").forEachIndexed { i, l ->
+        listOf("🎵 All", "🎤 Artists", "💿 Albums", "⭐ Stars").forEachIndexed { i, l ->
             FilterChip(selected = mode == i, onClick = { set(i) }, label = { Text(l, fontSize = 12.sp) })
         }
     }
@@ -208,6 +235,16 @@ fun SongsModeChips(mode: Int, set: (Int) -> Unit) {
 @Composable
 fun SongRow(vm: AppVm, s: Song, onPlay: () -> Unit, onAdd: () -> Unit, trailing: @Composable RowScope.() -> Unit = {}) {
     var menu by remember { mutableStateOf(false) }
+    var rate by remember { mutableStateOf(false) }
+    if (rate) AlertDialog(
+        onDismissRequest = { rate = false },
+        title = { Text("Rate \"${s.title}\"") },
+        text = { Column {
+            (5 downTo 1).forEach { n -> TextButton(onClick = { vm.setRating(s, n); rate = false }) { Text("★".repeat(n) + "☆".repeat(5 - n) + if (vm.rating(s) == n) "  ✓" else "", fontSize = 18.sp) } }
+            TextButton(onClick = { vm.setRating(s, 0); rate = false }) { Text("No rating", color = Muted) }
+        } },
+        confirmButton = { TextButton(onClick = { rate = false }) { Text("Close") } }
+    )
     val playing = vm.current?.key == s.key
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onPlay).padding(horizontal = 6.dp, vertical = 1.dp).clip(RoundedCornerShape(14.dp)).background(if (playing) PinkTint else Color.Transparent).padding(horizontal = 8.dp, vertical = 4.dp),
@@ -220,7 +257,7 @@ fun SongRow(vm: AppVm, s: Song, onPlay: () -> Unit, onAdd: () -> Unit, trailing:
         Column(Modifier.weight(1f)) {
             val bad = vm.isBad(s)
             Text((if (bad) "⚠️ " else "") + s.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = if (bad) Muted else Color.Unspecified)
-            Text(if (bad) "Damaged or unfinished file" else s.artist + if (s.durationMs > 0) "  ·  ${fmt(s.durationMs)}" else "", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp, color = if (bad) MelonRed else Muted)
+            Text(if (bad) "Damaged or unfinished file" else (vm.rating(s).let { if (it > 0) "★".repeat(it) + "  ·  " else "" }) + s.artist + if (s.durationMs > 0) "  ·  ${fmt(s.durationMs)}" else "", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp, color = if (bad) MelonRed else Muted)
         }
         trailing()
         TextButton(onClick = { vm.toggleFav(s) }, contentPadding = PaddingValues(4.dp), modifier = Modifier.defaultMinSize(minWidth = 34.dp, minHeight = 34.dp)) {
@@ -231,6 +268,7 @@ fun SongRow(vm: AppVm, s: Song, onPlay: () -> Unit, onAdd: () -> Unit, trailing:
             DropdownMenu(menu, { menu = false }) {
                 DropdownMenuItem(text = { Text("Play next") }, onClick = { menu = false; vm.playNext(s) })
                 DropdownMenuItem(text = { Text("Add to playlist…") }, onClick = { menu = false; onAdd() })
+                DropdownMenuItem(text = { Text("⭐ Rate…") }, onClick = { menu = false; rate = true })
                 if (vm.canDelete(s)) DropdownMenuItem(text = { Text("🗑 Delete from phone…", color = MelonRed) }, onClick = { menu = false; vm.deleteTarget = s })
             }
         }
@@ -556,7 +594,14 @@ fun SettingsDialog(vm: AppVm, dismiss: () -> Unit) {
         onDismissRequest = dismiss,
         confirmButton = { TextButton(onClick = dismiss) { Text("Close") } },
         title = { Text("⚙️ Settings") },
-        text = { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            var showDup by remember { mutableStateOf(false) }
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(PinkTint).padding(12.dp)) {
+                Text("👯 Duplicate songs", fontWeight = FontWeight.Bold)
+                Text(vm.dupStatus ?: "Finds copies of the same song, shows where each one is stored and lets you delete the extras. Nothing is deleted until you confirm.", fontSize = 12.sp, color = Muted)
+                Button(onClick = { vm.findDuplicates(); showDup = true }, Modifier.padding(top = 6.dp)) { Text("🔎 Scan for duplicates") }
+            }
+            if (showDup) DuplicatesDialog(vm) { showDup = false }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Background playback", fontWeight = FontWeight.Bold)
@@ -643,13 +688,6 @@ fun SettingsDialog(vm: AppVm, dismiss: () -> Unit) {
                 }
             }
             if (showBad) DamagedDialog(vm) { showBad = false }
-            var showDup by remember { mutableStateOf(false) }
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(PinkTint).padding(12.dp)) {
-                Text("👯 Duplicate songs", fontWeight = FontWeight.Bold)
-                Text(vm.dupStatus ?: "Find copies of the same song, see where each one is stored and remove the extras", fontSize = 12.sp, color = Muted)
-                TextButton(onClick = { vm.findDuplicates(); showDup = true }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("🔎 Find duplicates") }
-            }
-            if (showDup) DuplicatesDialog(vm) { showDup = false }
             var pickCountry by remember { mutableStateOf(false) }
             TextButton(onClick = { pickCountry = true }, contentPadding = PaddingValues(0.dp)) {
                 Text("📻 Radio countries (${vm.favCountries.size}) ▸", fontWeight = FontWeight.Bold)
