@@ -315,11 +315,13 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         val seen = ordered.map { it.key }.toSet()
         return ordered + bySong.values.filter { it.key !in seen }
     }
+    /** Move a favourite by [delta] places; use a big negative / positive number to send it to the top / bottom. */
     fun moveFav(key: String, delta: Int) {
         val keys = favSongs.map { it.key }.toMutableList()
-        val i = keys.indexOf(key); val j = i + delta
-        if (i < 0 || j !in keys.indices) return
-        keys[i] = keys[j].also { keys[j] = keys[i] }
+        val i = keys.indexOf(key); if (i < 0) return
+        val j = (i + delta).coerceIn(0, keys.size - 1)
+        if (j == i) return
+        keys.add(j, keys.removeAt(i))
         favOrder = keys; prefs.edit().putString("favOrder", keys.joinToString("\n")).apply()
     }
     fun saveFavsAsPlaylist(name: String) {
@@ -416,8 +418,8 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         .sortedBy { it.first.substringAfterLast('/').lowercase() }
     fun removeFromPlaylist(name: String, idx: Int) { store.write(name, store.read(name).toMutableList().apply { removeAt(idx) }); refreshPl() }
     fun moveInPlaylist(name: String, idx: Int, delta: Int) {
-        val l = store.read(name).toMutableList(); val j = idx + delta
-        if (j !in l.indices) return
+        val l = store.read(name).toMutableList(); val j = (idx + delta).coerceIn(0, (l.size - 1).coerceAtLeast(0))
+        if (idx !in l.indices || j == idx) return
         l.add(j, l.removeAt(idx)); store.write(name, l); refreshPl()
     }
     fun deletePlaylist(name: String) { store.delete(name); refreshPl() }

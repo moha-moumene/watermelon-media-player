@@ -7,6 +7,7 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -202,12 +203,18 @@ fun SongsTab(vm: AppVm, allSongs: List<Song>, searchable: Boolean, requestAccess
                 else OutlinedButton(onClick = { vm.player.shuffleModeEnabled = true; vm.play(shown, (shown.indices).random()) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp), modifier = Modifier.height(32.dp)) { Text("🔀 Shuffle", fontSize = 13.sp) }
                 if (!searchable) OutlinedButton(onClick = { saveFavs = true }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp), modifier = Modifier.height(32.dp)) { Text("📃 Save as playlist", fontSize = 13.sp) }
             }
-            LazyColumn(Modifier.fillMaxSize()) {
+            val listState = rememberLazyListState()
+            val focus = rememberReorderFocus(listState, shown.map { it.key })
+            LazyColumn(Modifier.fillMaxSize(), state = listState) {
                 itemsIndexed(shown, key = { _, s -> s.key }) { i, s ->
-                    SongRow(vm, s, onPlay = { vm.play(shown, i) }, onAdd = { onAdd(s) }) {
-                        if (!searchable && q.isBlank()) {
-                            TextButton(onClick = { vm.moveFav(s.key, -1) }, enabled = i > 0, contentPadding = PaddingValues(2.dp), modifier = Modifier.defaultMinSize(28.dp)) { Text("▲", color = Seed) }
-                            TextButton(onClick = { vm.moveFav(s.key, 1) }, enabled = i < shown.size - 1, contentPadding = PaddingValues(2.dp), modifier = Modifier.defaultMinSize(28.dp)) { Text("▼", color = Seed) }
+                    SongRow(vm, s, onPlay = { vm.play(shown, i) }, onAdd = { onAdd(s) }, highlight = !searchable && focus.key == s.key) {
+                        if (!searchable) {
+                            val last = shown.size - 1
+                            ReorderButtons(i, last,
+                                onTop = { focus.mark(s.key, top = true); vm.moveFav(s.key, -i) },
+                                onUp = { focus.mark(s.key); vm.moveFav(s.key, -1) },
+                                onDown = { focus.mark(s.key); vm.moveFav(s.key, 1) },
+                                onBottom = { focus.mark(s.key, bottom = true); vm.moveFav(s.key, last - i) })
                         }
                     }
                 }
@@ -233,7 +240,7 @@ fun SongsModeChips(mode: Int, set: (Int) -> Unit) {
 }
 
 @Composable
-fun SongRow(vm: AppVm, s: Song, onPlay: () -> Unit, onAdd: () -> Unit, trailing: @Composable RowScope.() -> Unit = {}) {
+fun SongRow(vm: AppVm, s: Song, onPlay: () -> Unit, onAdd: () -> Unit, highlight: Boolean = false, trailing: @Composable RowScope.() -> Unit = {}) {
     var menu by remember { mutableStateOf(false) }
     var rate by remember { mutableStateOf(false) }
     if (rate) AlertDialog(
@@ -247,7 +254,7 @@ fun SongRow(vm: AppVm, s: Song, onPlay: () -> Unit, onAdd: () -> Unit, trailing:
     )
     val playing = vm.current?.key == s.key
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onPlay).padding(horizontal = 6.dp, vertical = 1.dp).clip(RoundedCornerShape(14.dp)).background(if (playing) PinkTint else Color.Transparent).padding(horizontal = 8.dp, vertical = 4.dp),
+        Modifier.fillMaxWidth().clickable(onClick = onPlay).padding(horizontal = 6.dp, vertical = 1.dp).clip(RoundedCornerShape(14.dp)).background(if (highlight) MelonRed.copy(alpha = 0.22f) else if (playing) PinkTint else Color.Transparent).padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(if (playing) MelonRed else MintTint), Alignment.Center) {
@@ -452,11 +459,18 @@ fun PlaylistDetail(vm: AppVm, name: String, back: () -> Unit, onAdd: (Song) -> U
             OutlinedButton(onClick = { confirmDel = true }) { Text("🗑") }
         }
         if (entries.isEmpty()) Text("Empty. Add songs with ⋮ → Add to playlist.", Modifier.padding(16.dp))
-        LazyColumn {
-            itemsIndexed(entries) { i, (e, s) ->
-                if (s != null) SongRow(vm, s, onPlay = { vm.play(playable, playable.indexOf(s).coerceAtLeast(0)) }, onAdd = { onAdd(s) }) {
-                    TextButton(onClick = { vm.moveInPlaylist(name, i, -1) }, contentPadding = PaddingValues(2.dp), modifier = Modifier.defaultMinSize(28.dp)) { Text("▲", color = Seed) }
-                    TextButton(onClick = { vm.moveInPlaylist(name, i, 1) }, contentPadding = PaddingValues(2.dp), modifier = Modifier.defaultMinSize(28.dp)) { Text("▼", color = Seed) }
+        val keys = remember(entries) { val seen = HashMap<String, Int>(); entries.map { (e, _) -> val n = seen.merge(e.ref, 1, Int::plus)!!; "${e.ref}#$n" } }
+        val listState = rememberLazyListState()
+        val focus = rememberReorderFocus(listState, keys)
+        LazyColumn(state = listState) {
+            itemsIndexed(entries, key = { i, _ -> keys[i] }) { i, (e, s) ->
+                val last = entries.size - 1
+                if (s != null) SongRow(vm, s, onPlay = { vm.play(playable, playable.indexOf(s).coerceAtLeast(0)) }, onAdd = { onAdd(s) }, highlight = focus.key == keys[i]) {
+                    ReorderButtons(i, last,
+                        onTop = { focus.mark(keys[i], top = true); vm.moveInPlaylist(name, i, -i) },
+                        onUp = { focus.mark(keys[i]); vm.moveInPlaylist(name, i, -1) },
+                        onDown = { focus.mark(keys[i]); vm.moveInPlaylist(name, i, 1) },
+                        onBottom = { focus.mark(keys[i], bottom = true); vm.moveInPlaylist(name, i, last - i) })
                     TextButton(onClick = { vm.removeFromPlaylist(name, i) }, contentPadding = PaddingValues(2.dp), modifier = Modifier.defaultMinSize(28.dp)) { Text("✕", color = MelonRed) }
                 } else Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("❓ ${e.title ?: e.ref} (not on this device)", color = Muted, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
