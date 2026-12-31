@@ -87,7 +87,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         override fun onIsPlayingChanged(p: Boolean) { isPlaying = p }
         override fun onPlayWhenReadyChanged(ready: Boolean, reason: Int) {
             // Safety net: the phone must never stay muted unless we are really casting to a DLNA-only renderer.
-            if (casting == null && player.volume == 0f) player.volume = 1f
+            if (casting == null && player.volume == 0f) { PlayerHolder.baseVolume = 1f; player.volume = PlayerHolder.duck }
             val r = casting ?: return
             viewModelScope.launch { runCatching { if (ready) Dlna.play(r) else Dlna.pause(r) } }
         }
@@ -110,7 +110,8 @@ class AppVm(app: Application) : AndroidViewModel(app) {
             if (expired) message = "DLNA sharing stopped (time limit reached). The phone still plays locally."
         }
         State.badSong = { k -> flagBad(k) }
-        player.volume = 1f // a previous cast session (DLNA only) may have left the shared player muted
+        Ducker.onTalking = { duckTalking = it }
+        PlayerHolder.baseVolume = 1f; player.volume = PlayerHolder.duck // a previous cast session (DLNA only) may have left the shared player muted
         syncRadioShare()
         shuffle = player.shuffleModeEnabled; repeat = player.repeatMode; isPlaying = player.isPlaying
         current = player.currentMediaItem?.let(::songOf); loadBoost()
@@ -127,7 +128,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     val boostAvailable get() = Boost.available
     val isRadio get() = current?.key?.startsWith("radio:") == true
     fun stop() { player.stop(); isPlaying = false }
-    override fun onCleared() { player.removeListener(listener); handler.removeCallbacks(sleepRunnable) }
+    override fun onCleared() { prefs.unregisterOnSharedPreferenceChangeListener(prefListener); Ducker.onTalking = null; player.removeListener(listener); handler.removeCallbacks(sleepRunnable) }
 
     var libFolders by mutableStateOf(Library.folders(app)); private set
     fun addLibFolder(uri: Uri) {
@@ -244,6 +245,46 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     fun toggleFav(s: Song) {
         favs = if (isFav(s)) favs - s.key else favs + s.key
         prefs.edit().putStringSet("favs", favs.toSet()).apply(); Share.favs = favs
+        Layout.onChange?.invoke() // refresh the heart on the car / notification player
+    }
+    /** Favourites toggled from Android Auto (another component writes the same preferences). */
+    private val prefListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { sp, key ->
+        when (key) {
+            "favs" -> { val n = sp.getStringSet("favs", emptySet())!!.toSet(); if (n != favs) { favs = n; Share.favs = n } }
+            "radioFavs" -> { val n = sp.getStringSet("radioFavs", emptySet())!!.toSet(); if (n != radioFavs) radioFavs = n }
+        }
+    }
+
+    init { prefs.registerOnSharedPreferenceChangeListener(prefListener) }
+
+    // ---- delete a song from the phone
+    var deleteTarget by mutableStateOf<Song?>(null)
+    fun canDelete(s: Song) = s.uri.authority == "media" && !s.key.startsWith("radio:")
+    /** Called after the file is really gone: forget it everywhere and refresh the list. */
+    fun songDeleted(s: Song) {
+        favs = favs - s.key; prefs.edit().putStringSet("favs", favs.toSet()).apply(); Share.favs = favs
+        unflag(listOf(s.key))
+        for (i in player.mediaItemCount - 1 downTo 0) if (player.getMediaItemAt(i).mediaId == s.key) player.removeMediaItem(i)
+        message = "Deleted \"${s.title}\""
+        loadLibrary()
+    }
+
+    // ---- dialogue ducking (microphone hears the passengers talking, music goes down a bit)
+    var duckOn by mutableStateOf(prefs.getBoolean("duckOn", false)); private set
+    var duckSens by mutableFloatStateOf(prefs.getFloat("duckSens", 0.5f)); private set
+    var duckDepth by mutableFloatStateOf(prefs.getFloat("duckDepth", 0.35f)); private set
+    var duckTalking by mutableStateOf(false); private set
+    fun setDuck(on: Boolean) {
+        duckOn = on; prefs.edit().putBoolean("duckOn", on).apply(); refreshDuck()
+    }
+    fun updateDuckSens(v: Float) { duckSens = v; prefs.edit().putFloat("duckSens", v).apply() }
+    fun updateDuckDepth(v: Float) { duckDepth = v; prefs.edit().putFloat("duckDepth", v).apply() }
+    /** Starts or stops the microphone service. Must be called while the app is on screen (Android 14 rule for microphone services). */
+    fun refreshDuck() {
+        val app = getApplication<Application>()
+        if (duckOn && androidx.core.content.ContextCompat.checkSelfPermission(app, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+            androidx.core.content.ContextCompat.startForegroundService(app, Intent(app, DuckService::class.java))
+        else app.stopService(Intent(app, DuckService::class.java))
     }
     val favSongs get() = songs.filter { it.key in favs }
 
@@ -372,7 +413,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         renderers = runCatching { Dlna.discover(getApplication()) }.getOrDefault(emptyList())
         scanning = false
     }
-    private fun applyOutput() { player.volume = if (casting != null && outputMode == Output.DLNA) 0f else 1f }
+    private fun applyOutput() { PlayerHolder.baseVolume = if (casting != null && outputMode == Output.DLNA) 0f else 1f; player.volume = PlayerHolder.baseVolume * PlayerHolder.duck }
     fun setOutput(m: Output) {
         outputMode = m; prefs.edit().putString("out", m.name).apply()
         if (m == Output.PHONE) stopCasting() else applyOutput()

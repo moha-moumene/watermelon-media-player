@@ -25,6 +25,7 @@ class MainActivity : ComponentActivity() {
         handle(intent)
         vm.startSharingIfEnabled()
     }
+    override fun onResume() { super.onResume(); vm.refreshDuck() } // (re)start the dialogue-ducking service while the app is visible
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handle(intent) }
     private fun handle(i: Intent?) { if (i?.action == Intent.ACTION_VIEW) i.data?.let { vm.playUri(it) } }
 

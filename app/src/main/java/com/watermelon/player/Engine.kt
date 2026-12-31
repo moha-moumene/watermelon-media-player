@@ -30,6 +30,10 @@ import androidx.media3.session.MediaSessionService
 
 object PlayerHolder {
     @Volatile private var p: ExoPlayer? = null
+    /** Volume the app wants (0 while casting to a DLNA-only renderer). Dialogue ducking multiplies it by [duck]. */
+    @Volatile var baseVolume = 1f
+    @Volatile var duck = 1f
+    fun applyVolume() { val pl = p ?: return; android.os.Handler(Looper.getMainLooper()).post { pl.volume = baseVolume * duck } }
     fun get(ctx: Context): ExoPlayer = p ?: synchronized(this) { p ?: build(ctx.applicationContext).also { p = it } }
     /** ignore=true: never request audio focus, so other apps (GPS prompts, apps that merely grab focus) cannot pause or duck us. */
     fun applyFocus(player: ExoPlayer, ignore: Boolean) {
@@ -135,6 +139,7 @@ object State {
     val shuffleCommand = SessionCommand("WM_SHUFFLE", Bundle.EMPTY)
     val repeatCommand = SessionCommand("WM_REPEAT", Bundle.EMPTY)
     val boostCommand = SessionCommand("WM_BOOST", Bundle.EMPTY)
+    val favCommand = SessionCommand("WM_FAV", Bundle.EMPTY)
     fun isStop(c: SessionCommand) = c.customAction == STOP
 }
 
@@ -301,11 +306,47 @@ object Layout {
     fun build(c: Context, p: androidx.media3.exoplayer.ExoPlayer): List<CommandButton> {
         val rep = when (p.repeatMode) { androidx.media3.common.Player.REPEAT_MODE_ALL -> "all"; androidx.media3.common.Player.REPEAT_MODE_ONE -> "one"; else -> "off" }
         val b = boostNow(c, p)
-        return listOf(
+        val id = p.currentMediaItem?.mediaId
+        val fav = if (id != null) Fav.isFav(c, id) else false
+        val favBtn = if (id == null) emptyList() else listOf(
+            CommandButton.Builder().setDisplayName(if (fav) "Remove from favourites" else "Add to favourites")
+                .setIconResId(if (fav) R.drawable.ic_heart else R.drawable.ic_heart_outline).setSessionCommand(State.favCommand).build()
+        )
+        return favBtn + listOf(
             CommandButton.Builder().setDisplayName("Shuffle: " + if (p.shuffleModeEnabled) "on" else "off").setIconResId(R.drawable.ic_shuffle).setSessionCommand(State.shuffleCommand).build(),
             CommandButton.Builder().setDisplayName("Repeat: $rep").setIconResId(R.drawable.ic_repeat).setSessionCommand(State.repeatCommand).build(),
             CommandButton.Builder().setDisplayName("Volume boost: " + if (b == 0) "off" else "+$b dB").setIconResId(R.drawable.ic_boost).setSessionCommand(State.boostCommand).build(),
             CommandButton.Builder().setDisplayName("Stop").setIconResId(R.drawable.ic_stop).setSessionCommand(State.stopCommand).build()
         )
+    }
+}
+
+
+/** Favourites shared by the phone UI and the car: songs live in "favs" (by song key), radio stations in "radioFavs" (by name). */
+object Fav {
+    private fun prefs(c: Context) = c.getSharedPreferences("wm", Context.MODE_PRIVATE)
+    private fun isRadio(id: String) = id.startsWith("radio:")
+    fun isFav(c: Context, id: String): Boolean =
+        if (isRadio(id)) id.substringAfter("radio:").substringBefore('|') in (prefs(c).getStringSet("radioFavs", emptySet()) ?: emptySet())
+        else id in (prefs(c).getStringSet("favs", emptySet()) ?: emptySet())
+
+    /** Toggles and returns the new state. The phone UI hears about it through the SharedPreferences listener in AppVm. */
+    fun toggle(c: Context, id: String): Boolean {
+        val p = prefs(c)
+        if (isRadio(id)) {
+            val name = id.substringAfter("radio:").substringBefore('|'); val url = id.substringAfter('|', "")
+            val set = (p.getStringSet("radioFavs", emptySet()) ?: emptySet()).toMutableSet()
+            val m = LinkedHashMap<String, String>()
+            p.getString("radioFavUrls", "")!!.lineSequence().forEach { l -> l.split('\t').takeIf { it.size == 2 }?.let { m[it[0]] = it[1] } }
+            val now = if (name in set) { set.remove(name); m.remove(name); false } else { set.add(name); if (url.isNotEmpty()) m[name] = url; true }
+            p.edit().putStringSet("radioFavs", set).putString("radioFavUrls", m.entries.joinToString("\n") { "${it.key}\t${it.value}" }).apply()
+            Share.radio = m.toList()
+            return now
+        }
+        val set = (p.getStringSet("favs", emptySet()) ?: emptySet()).toMutableSet()
+        val now = if (id in set) { set.remove(id); false } else { set.add(id); true }
+        p.edit().putStringSet("favs", set).apply()
+        Share.favs = set
+        return now
     }
 }

@@ -103,16 +103,69 @@ fun WatermelonApp(vm: AppVm, requestAccess: () -> Unit) {
         if (showNow && vm.current != null) NowPlaying(vm, { showNow = false }) { addTarget = listOf(it) }
     } }
     if (showBoost) BoostDialog(vm) { showBoost = false }
+    DeleteSongHost(vm)
     if (!vm.setupDone) SetupDialog(vm)
     if (showSettings) SettingsDialog(vm) { showSettings = false }
     addTarget?.let { l -> AddToPlaylistDialog(vm, l) { addTarget = null } }
 }
 
 @Composable
-fun SongsTab(vm: AppVm, list: List<Song>, searchable: Boolean, requestAccess: () -> Unit, onAdd: (Song) -> Unit) {
+fun SongsTab(vm: AppVm, allSongs: List<Song>, searchable: Boolean, requestAccess: () -> Unit, onAdd: (Song) -> Unit) {
     var q by remember { mutableStateOf("") }
-    val shown = remember(list, q) { if (q.isBlank()) list else list.filter { it.title.contains(q, true) || it.artist.contains(q, true) } }
+    // Songs tab can be viewed as: 0 all songs, 1 by artist, 2 by album. `sel` = the artist / album opened.
+    var mode by rememberSaveable { mutableIntStateOf(0) }
+    var sel by rememberSaveable { mutableStateOf<String?>(null) }
+    BackHandler(searchable && sel != null) { sel = null }
+    val list = remember(allSongs, mode, sel) {
+        when {
+            !searchable || sel == null -> allSongs
+            mode == 1 -> allSongs.filter { it.artist == sel }
+            mode == 2 -> allSongs.filter { it.album == sel }
+            else -> allSongs
+        }
+    }
+    val shown = remember(list, q) { if (q.isBlank()) list else list.filter { it.title.contains(q, true) || it.artist.contains(q, true) || it.album.contains(q, true) } }
+    if (searchable && mode != 0 && sel == null) {
+        // Group list: artists, or albums with their artist.
+        val groups = remember(allSongs, mode) {
+            if (mode == 1) allSongs.groupBy { it.artist }.map { (k, v) -> Triple(k, k, "${v.size} songs") }
+            else allSongs.filter { it.album.isNotBlank() }.groupBy { it.album }.map { (k, v) ->
+                val artists = v.map { it.artist }.distinct()
+                val by = if (artists.size == 1) artists[0] else "Various artists"
+                Triple(k, k, "$by  ·  ${v.size} songs")
+            }
+        }.sortedBy { it.first.lowercase() }
+        Column(Modifier.fillMaxSize()) {
+            SongsModeChips(mode) { mode = it; sel = null }
+            if (groups.isEmpty()) Text("Nothing to show.", Modifier.padding(16.dp))
+            LazyColumn(Modifier.fillMaxSize()) {
+                items(groups, key = { it.first }) { (key, title, sub) ->
+                    Row(Modifier.fillMaxWidth().clickable { sel = key }.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(MintTint), Alignment.Center) { Text(if (mode == 1) "🎤" else "💿", fontSize = 16.sp) }
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text(sub, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp, color = Muted)
+                        }
+                        Text("›", color = Seed, fontSize = 20.sp)
+                    }
+                }
+            }
+        }
+        return
+    }
     Column(Modifier.fillMaxSize()) {
+        if (searchable) SongsModeChips(mode) { mode = it; sel = null }
+        if (searchable && sel != null) Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { sel = null }) { Text("←", color = Seed, fontSize = 20.sp) }
+            Column(Modifier.weight(1f)) {
+                Text(sel!!, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (mode == 2) {
+                    val artists = list.map { it.artist }.distinct()
+                    Text("🎤 " + (if (artists.size == 1) artists[0] else "Various artists"), fontSize = 12.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
         if (searchable) OutlinedTextField(
             q, { q = it }, Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), singleLine = true,
             placeholder = { Text("🔍 Search songs", fontSize = 14.sp) }, shape = RoundedCornerShape(20.dp), textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp)
@@ -144,6 +197,15 @@ fun SongsTab(vm: AppVm, list: List<Song>, searchable: Boolean, requestAccess: ()
 }
 
 @Composable
+fun SongsModeChips(mode: Int, set: (Int) -> Unit) {
+    Row(Modifier.padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf("🎵 All", "🎤 Artists", "💿 Albums").forEachIndexed { i, l ->
+            FilterChip(selected = mode == i, onClick = { set(i) }, label = { Text(l, fontSize = 12.sp) })
+        }
+    }
+}
+
+@Composable
 fun SongRow(vm: AppVm, s: Song, onPlay: () -> Unit, onAdd: () -> Unit, trailing: @Composable RowScope.() -> Unit = {}) {
     var menu by remember { mutableStateOf(false) }
     val playing = vm.current?.key == s.key
@@ -169,6 +231,7 @@ fun SongRow(vm: AppVm, s: Song, onPlay: () -> Unit, onAdd: () -> Unit, trailing:
             DropdownMenu(menu, { menu = false }) {
                 DropdownMenuItem(text = { Text("Play next") }, onClick = { menu = false; vm.playNext(s) })
                 DropdownMenuItem(text = { Text("Add to playlist…") }, onClick = { menu = false; onAdd() })
+                if (vm.canDelete(s)) DropdownMenuItem(text = { Text("🗑 Delete from phone…", color = MelonRed) }, onClick = { menu = false; vm.deleteTarget = s })
             }
         }
     }
@@ -245,6 +308,7 @@ fun NowPlaying(vm: AppVm, close: () -> Unit, onAdd: (Song) -> Unit) {
                 ToggleBtn("😴", vm.sleepEndsAt > 0) { sleepDlg = true }
                 ToggleBtn("📡", vm.casting != null) { castDlg = true; if (vm.casting == null) vm.scanRenderers() }
                 ToggleBtn("➕", false) { onAdd(s) }
+                if (vm.canDelete(s)) ToggleBtn("🗑", false) { vm.deleteTarget = s }
                 if (vm.boostAvailable) ToggleBtn("🔊", vm.boostDb > 0) { boostDlg = true }
             }
         }
@@ -526,6 +590,29 @@ fun SettingsDialog(vm: AppVm, dismiss: () -> Unit) {
                 }
                 Switch(vm.ignoreFocus, { vm.updateIgnoreFocus(it) }, colors = SwitchDefaults.colors(checkedTrackColor = RindGreen))
             }
+            val micAsk = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+                if (ok) vm.setDuck(true) else vm.message = "Microphone access is needed to hear when people talk"
+            }
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(PinkTint).padding(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("🗣 Lower music when people talk", fontWeight = FontWeight.Bold)
+                        Text(if (!vm.duckOn) "Off. Uses the microphone to hear passengers talking and lowers the music slightly until they stop. Nothing is recorded."
+                            else if (vm.duckTalking) "Hearing talking, music lowered" else "On, listening while music plays", fontSize = 12.sp, color = Muted)
+                    }
+                    Switch(vm.duckOn, { on ->
+                        if (!on) vm.setDuck(false)
+                        else if (androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) vm.setDuck(true)
+                        else micAsk.launch(android.Manifest.permission.RECORD_AUDIO)
+                    }, colors = SwitchDefaults.colors(checkedTrackColor = RindGreen))
+                }
+                if (vm.duckOn) {
+                    Text("Sensitivity (higher reacts to quieter voices)", fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+                    Slider(vm.duckSens, { vm.updateDuckSens(it) }, colors = SliderDefaults.colors(thumbColor = RindGreen, activeTrackColor = RindGreen, inactiveTrackColor = MintTint))
+                    Text("Lower the music by ${(vm.duckDepth * 100).toInt()}%", fontSize = 12.sp)
+                    Slider(vm.duckDepth, { vm.updateDuckDepth(it) }, valueRange = 0.1f..0.7f, colors = SliderDefaults.colors(thumbColor = MelonRed, activeTrackColor = MelonRed, inactiveTrackColor = PinkTint))
+                }
+            }
             val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(vm::addLibFolder) }
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(PinkTint).padding(12.dp)) {
                 Text("📁 Music folders", fontWeight = FontWeight.Bold)
@@ -744,6 +831,51 @@ fun DamagedDialog(vm: AppVm, dismiss: () -> Unit) {
                     }
                 }
             }
+        }
+    )
+}
+
+
+/** Asks "delete this song from the phone?", then lets Android confirm the deletion (the system always asks once more). */
+@Composable
+fun DeleteSongHost(vm: AppVm) {
+    val ctx = LocalContext.current
+    val song = vm.deleteTarget
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+        val s = vm.deleteTarget
+        if (s != null && r.resultCode == android.app.Activity.RESULT_OK) {
+            // Android 10 only grants permission; the delete itself still has to be repeated.
+            if (android.os.Build.VERSION.SDK_INT == 29) runCatching { ctx.contentResolver.delete(s.uri, null, null) }
+            vm.songDeleted(s)
+        }
+        vm.deleteTarget = null
+    }
+    if (song == null) return
+    var launched by remember(song) { mutableStateOf(false) }
+    if (launched) return
+    AlertDialog(
+        onDismissRequest = { vm.deleteTarget = null },
+        title = { Text("🗑 Delete song?") },
+        text = { Text("\"${song.title}\" will be deleted from this phone for good. Use it for songs that are not good.") },
+        dismissButton = { TextButton(onClick = { vm.deleteTarget = null }) { Text("Cancel") } },
+        confirmButton = {
+            TextButton(onClick = {
+                try {
+                    if (android.os.Build.VERSION.SDK_INT >= 30) {
+                        val pi = android.provider.MediaStore.createDeleteRequest(ctx.contentResolver, listOf(song.uri))
+                        launched = true
+                        launcher.launch(androidx.activity.result.IntentSenderRequest.Builder(pi.intentSender).build())
+                    } else if (ctx.contentResolver.delete(song.uri, null, null) > 0) {
+                        vm.songDeleted(song); vm.deleteTarget = null
+                    } else { vm.message = "Could not delete \"${song.title}\""; vm.deleteTarget = null }
+                } catch (e: SecurityException) {
+                    val rse = if (android.os.Build.VERSION.SDK_INT >= 29) e as? android.app.RecoverableSecurityException else null
+                    if (rse != null) {
+                        launched = true
+                        launcher.launch(androidx.activity.result.IntentSenderRequest.Builder(rse.userAction.actionIntent.intentSender).build())
+                    } else { vm.message = "Not allowed to delete this file"; vm.deleteTarget = null }
+                } catch (e: Exception) { vm.message = "Could not delete: ${e.message}"; vm.deleteTarget = null }
+            }) { Text("Delete", color = MelonRed) }
         }
     )
 }

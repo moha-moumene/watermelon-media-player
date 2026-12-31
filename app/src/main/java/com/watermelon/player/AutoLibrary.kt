@@ -101,7 +101,7 @@ class AutoLibrary(private val ctx: Context) : MediaLibrarySession.Callback {
 
     override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
         val cmds = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon().add(State.stopCommand)
-            .add(State.shuffleCommand).add(State.repeatCommand).add(State.boostCommand).build()
+            .add(State.shuffleCommand).add(State.repeatCommand).add(State.boostCommand).add(State.favCommand).build()
         return MediaSession.ConnectionResult.AcceptedResultBuilder(session).setAvailableSessionCommands(cmds).build()
     }
 
@@ -112,6 +112,7 @@ class AutoLibrary(private val ctx: Context) : MediaLibrarySession.Callback {
             "WM_SHUFFLE" -> p.shuffleModeEnabled = !p.shuffleModeEnabled
             "WM_REPEAT" -> p.repeatMode = when (p.repeatMode) { androidx.media3.common.Player.REPEAT_MODE_OFF -> androidx.media3.common.Player.REPEAT_MODE_ALL
                 androidx.media3.common.Player.REPEAT_MODE_ALL -> androidx.media3.common.Player.REPEAT_MODE_ONE; else -> androidx.media3.common.Player.REPEAT_MODE_OFF }
+            "WM_FAV" -> p.currentMediaItem?.mediaId?.let { Fav.toggle(ctx, it); Layout.onChange?.invoke() }
             "WM_BOOST" -> (p as? androidx.media3.exoplayer.ExoPlayer)?.let { Layout.cycleBoost(ctx, it) }
         }
         return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
