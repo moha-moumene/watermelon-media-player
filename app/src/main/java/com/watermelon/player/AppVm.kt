@@ -269,6 +269,27 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         loadLibrary()
     }
 
+    // ---- duplicate songs
+    var duplicates by mutableStateOf<List<DupGroup>>(emptyList()); private set
+    var dupStatus by mutableStateOf<String?>(null); private set
+    fun findDuplicates() = viewModelScope.launch {
+        dupStatus = "Searching…"
+        val l = withContext(Dispatchers.IO) { Duplicates.find(songs) }
+        duplicates = l
+        dupStatus = if (l.isEmpty()) "No duplicates found (${songs.size} songs checked)" else "${l.size} duplicate group(s) found"
+    }
+    /** Called after Android confirmed the deletion of these files. */
+    fun songsDeleted(list: List<Song>) {
+        val keys = list.map { it.key }.toSet()
+        favs = favs - keys; prefs.edit().putStringSet("favs", favs.toSet()).apply(); Share.favs = favs
+        unflag(keys)
+        for (i in player.mediaItemCount - 1 downTo 0) if (player.getMediaItemAt(i).mediaId in keys) player.removeMediaItem(i)
+        message = "Deleted ${list.size} duplicate song(s)"
+        duplicates = duplicates.map { g -> DupGroup(g.songs.filter { it.key !in keys }, g.keep, g.sizes) }.filter { it.songs.size > 1 }
+        dupStatus = if (duplicates.isEmpty()) "No duplicates left" else "${duplicates.size} duplicate group(s) found"
+        loadLibrary()
+    }
+
     // ---- dialogue ducking (microphone hears the passengers talking, music goes down a bit)
     var duckOn by mutableStateOf(prefs.getBoolean("duckOn", false)); private set
     var duckSens by mutableFloatStateOf(prefs.getFloat("duckSens", 0.5f)); private set

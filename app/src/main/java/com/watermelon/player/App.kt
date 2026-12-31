@@ -643,6 +643,13 @@ fun SettingsDialog(vm: AppVm, dismiss: () -> Unit) {
                 }
             }
             if (showBad) DamagedDialog(vm) { showBad = false }
+            var showDup by remember { mutableStateOf(false) }
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(PinkTint).padding(12.dp)) {
+                Text("👯 Duplicate songs", fontWeight = FontWeight.Bold)
+                Text(vm.dupStatus ?: "Find copies of the same song, see where each one is stored and remove the extras", fontSize = 12.sp, color = Muted)
+                TextButton(onClick = { vm.findDuplicates(); showDup = true }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("🔎 Find duplicates") }
+            }
+            if (showDup) DuplicatesDialog(vm) { showDup = false }
             var pickCountry by remember { mutableStateOf(false) }
             TextButton(onClick = { pickCountry = true }, contentPadding = PaddingValues(0.dp)) {
                 Text("📻 Radio countries (${vm.favCountries.size}) ▸", fontWeight = FontWeight.Bold)
@@ -877,5 +884,79 @@ fun DeleteSongHost(vm: AppVm) {
                 } catch (e: Exception) { vm.message = "Could not delete: ${e.message}"; vm.deleteTarget = null }
             }) { Text("Delete", color = MelonRed) }
         }
+    )
+}
+
+
+/** Lists groups of duplicate songs with the full location of every copy. The suggested copy to keep is marked; the rest are pre-selected for deletion. */
+@Composable
+fun DuplicatesDialog(vm: AppVm, dismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    val groups = vm.duplicates
+    var userKeep by remember { mutableStateOf(setOf<String>()) }
+    var pending by remember { mutableStateOf<List<Song>>(emptyList()) }
+    var confirm by remember { mutableStateOf(false) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+        if (r.resultCode == android.app.Activity.RESULT_OK) vm.songsDeleted(pending)
+    }
+    fun doDelete(list: List<Song>) {
+        if (list.isEmpty()) return
+        pending = list
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                val pi = android.provider.MediaStore.createDeleteRequest(ctx.contentResolver, list.map { it.uri })
+                launcher.launch(androidx.activity.result.IntentSenderRequest.Builder(pi.intentSender).build())
+            } else {
+                list.forEach { ctx.contentResolver.delete(it.uri, null, null) }
+                vm.songsDeleted(list)
+            }
+        } catch (e: Exception) { vm.message = "Could not delete: ${e.message}" }
+    }
+    fun kb(n: Long) = if (n <= 0) "?" else if (n >= 1_048_576) "%.1f MB".format(n / 1_048_576.0) else "${n / 1024} KB"
+    val sel = groups.flatMap { g -> g.songs.filter { it.key != g.keep.key && it.key !in userKeep } }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        confirmButton = { TextButton(onClick = dismiss) { Text("Close") } },
+        dismissButton = { TextButton(onClick = { vm.findDuplicates() }) { Text("🔎 Search again") } },
+        title = { Text("👯 Duplicate songs") },
+        text = {
+            Column {
+                Text("Songs with the same title, artist and length. For each group the best copy (biggest file, clean name) is suggested to keep ✅. Untick any copy you want to keep.", fontSize = 12.sp, color = Muted)
+                vm.dupStatus?.let { Text(it, fontSize = 12.sp, color = Muted) }
+                if (groups.isNotEmpty()) {
+                    TextButton(onClick = { confirm = true }, enabled = sel.isNotEmpty()) {
+                        Text("🗑 Delete ${sel.size} selected…", color = if (sel.isNotEmpty()) MelonRed else Muted)
+                    }
+                    LazyColumn(Modifier.heightIn(max = 380.dp)) {
+                        items(groups, key = { g -> g.keep.key }) { g ->
+                            Column(Modifier.padding(vertical = 6.dp)) {
+                                Text(g.keep.title + if (g.keep.artist.isNotEmpty()) " — " + g.keep.artist else "", fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                g.songs.forEach { s ->
+                                    val isKeep = s.key == g.keep.key
+                                    val del = !isKeep && s.key !in userKeep
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Checkbox(checked = del, onCheckedChange = { c ->
+                                            if (!isKeep) userKeep = if (c) userKeep - s.key else userKeep + s.key
+                                        }, enabled = !isKeep)
+                                        Column(Modifier.weight(1f)) {
+                                            Text((if (isKeep) "✅ Keep · " else "Delete · ") + kb(g.sizes[s.key] ?: 0) + (if (s.durationMs > 0) " · ${fmt(s.durationMs)}" else ""), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = if (isKeep) Color(0xFF2E7D32) else MelonRed)
+                                            Text(s.path ?: s.uri.toString(), fontSize = 11.sp, color = Muted)
+                                        }
+                                    }
+                                }
+                            }
+                            HorizontalDivider()
+                        }
+                    }
+                }
+            }
+        }
+    )
+    if (confirm) AlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text("Delete ${sel.size} duplicate file(s)?") },
+        text = { Text("The copies marked Delete will be removed from the phone. The suggested copy of each song stays. Android will ask you to confirm once more.") },
+        confirmButton = { TextButton(onClick = { confirm = false; doDelete(sel) }) { Text("Delete", color = MelonRed) } },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } }
     )
 }
