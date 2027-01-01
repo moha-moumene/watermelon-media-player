@@ -246,7 +246,7 @@ fun SongsTab(vm: AppVm, allSongs: List<Song>, searchable: Boolean, requestAccess
         }
         return
     }
-    Column(Modifier.fillMaxSize()) {
+    val head: @Composable () -> Unit = {
         if (searchable) SongsModeChips(mode) { mode = it; opened = null }
         if (searchable && opened != null) Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { opened = null }) { Text("←", color = Seed, fontSize = 20.sp) }
@@ -266,6 +266,10 @@ fun SongsTab(vm: AppVm, allSongs: List<Song>, searchable: Boolean, requestAccess
             q, { q = it }, Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), singleLine = true,
             placeholder = { Text("🔍 Search songs", fontSize = 14.sp) }, shape = RoundedCornerShape(20.dp), textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp)
         )
+    }
+    val wideList = land && searchable && shown.isNotEmpty()
+    Column(Modifier.fillMaxSize()) {
+        if (!wideList) head()
         if (shown.isEmpty()) {
             Column(Modifier.fillMaxSize().padding(32.dp), Arrangement.Center, Alignment.CenterHorizontally) {
                 Text(if (!searchable) "❤️" else "🍉", fontSize = 56.sp)
@@ -280,6 +284,7 @@ fun SongsTab(vm: AppVm, allSongs: List<Song>, searchable: Boolean, requestAccess
                 if (!vm.loaded && searchable) Button(onClick = requestAccess, Modifier.padding(top = 12.dp)) { Text("Grant access") }
             }
         } else {
+            val buttons: @Composable () -> Unit = {
             if (!searchable || q.isBlank()) Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { vm.play(shown, 0) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp), modifier = Modifier.height(32.dp)) { Text("▶ Play all", fontSize = 13.sp) }
                 if (searchable && mode == 3) OutlinedButton(onClick = { vm.player.shuffleModeEnabled = false; vm.play(vm.smartShuffle(shown), 0) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp), modifier = Modifier.height(32.dp)) { Text("⭐ Play by stars", fontSize = 13.sp) }
@@ -291,11 +296,15 @@ fun SongsTab(vm: AppVm, allSongs: List<Song>, searchable: Boolean, requestAccess
                 OutlinedButton(onClick = { sel.selectAll() }, contentPadding = PaddingValues(0.dp), modifier = Modifier.size(width = 38.dp, height = 30.dp)) { Text("☑", fontSize = 16.sp, maxLines = 1, softWrap = false) }
             }
             if (!sel.on && q.isNotBlank()) Text("${shown.size} results, artist matches first", Modifier.padding(start = 16.dp), fontSize = 11.sp, color = Muted)
+            }
+            if (!wideList) buttons()
             val listState = rememberLazyListState()
             val focus = rememberReorderFocus(listState, shown.map { it.key })
             val drag = remember { DragState() }
             val shownKeys = shown.map { it.key }
-            if (land && searchable) LazyVerticalGrid(GridCells.Fixed(2), Modifier.fillMaxSize()) {
+            if (wideList) LazyVerticalGrid(GridCells.Fixed(2), Modifier.fillMaxSize()) {
+                // In landscape the controls scroll away with the list so the songs get the whole height.
+                item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { Column { head(); buttons() } }
                 gridItemsIndexed(shown, key = { _, s -> s.key }) { i, s ->
                     SongRow(vm, s, onPlay = { vm.play(shown, i) }, onAdd = { onAdd(s) }, sel = sel)
                 }
