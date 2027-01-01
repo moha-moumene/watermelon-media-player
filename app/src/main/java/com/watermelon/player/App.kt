@@ -293,7 +293,6 @@ fun SongsTab(vm: AppVm, allSongs: List<Song>, searchable: Boolean, requestAccess
             }
             if (!sel.on) Row(Modifier.padding(horizontal = 12.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { onAddAll(shown) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp), modifier = Modifier.height(30.dp)) { Text("➕ Add all ${shown.size} to playlist", fontSize = 12.sp, maxLines = 1, softWrap = false) }
-                OutlinedButton(onClick = { sel.selectAll() }, contentPadding = PaddingValues(0.dp), modifier = Modifier.size(width = 38.dp, height = 30.dp)) { Text("☑", fontSize = 16.sp, maxLines = 1, softWrap = false) }
             }
             if (!sel.on && q.isNotBlank()) Text("${shown.size} results, artist matches first", Modifier.padding(start = 16.dp), fontSize = 11.sp, color = Muted)
             }
@@ -710,7 +709,6 @@ fun FoldersTab(vm: AppVm, open: String?, setOpen: (String?) -> Unit, onAddAll: (
                 Button(onClick = { vm.play(songs, 0) }) { Text("▶ Play folder") }
                 OutlinedButton(onClick = { vm.player.shuffleModeEnabled = true; vm.play(songs, songs.indices.random()) }) { Text("🔀") }
                 OutlinedButton(onClick = { onAddAll(songs) }) { Text("➕ Add all") }
-                OutlinedButton(onClick = { sel.selectAll() }, contentPadding = PaddingValues(0.dp), modifier = Modifier.size(width = 38.dp, height = 30.dp)) { Text("☑", fontSize = 16.sp, maxLines = 1, softWrap = false) }
             }
             LazyVerticalGrid(GridCells.Fixed(if (land) 2 else 1), Modifier.fillMaxSize()) {
                 gridItemsIndexed(songs, key = { _, s -> s.key }) { i, s -> SongRow(vm, s, onPlay = { vm.play(songs, i) }, onAdd = { onAdd(s) }, sel = sel) }
