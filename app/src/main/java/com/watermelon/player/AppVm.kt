@@ -162,6 +162,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         val list = withContext(Dispatchers.IO) { Library.scan(getApplication()) }
         Share.videos = withContext(Dispatchers.IO) { Library.scanVideos(getApplication()) }
         songs = list; Share.songs = list; Share.favs = favs; list.forEach { byKey[it.key] = it }; loaded = true; plVersion++
+        current = current?.let { byKey[it.key] ?: it } // a song restored from the last session gets its real length and details
         rememberFavMeta()
         val keys = list.map { it.key }.toSet()
         if (bad.any { it !in keys }) { bad = bad.filter { it in keys }.toSet(); saveBad() }
