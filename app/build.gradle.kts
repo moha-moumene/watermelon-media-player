@@ -11,7 +11,7 @@ android {
         applicationId = "com.watermelon.player"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2027010113
+        versionCode = 2027010114
         versionName = "1.2"
     }
     buildTypes {

@@ -728,6 +728,20 @@ fun FoldersTab(vm: AppVm, open: String?, setOpen: (String?) -> Unit, onAddAll: (
 }
 
 
+/** True when the user allowed "all files access": then we can delete files directly, without Android's delete sheet. */
+fun canDeleteDirect(): Boolean = android.os.Build.VERSION.SDK_INT >= 30 && android.os.Environment.isExternalStorageManager()
+
+/** Deletes the files themselves and tells the media index. Returns the songs that are really gone. */
+fun deleteDirect(ctx: android.content.Context, list: List<Song>): List<Song> {
+    val gone = ArrayList<Song>()
+    for (s in list) {
+        val path = s.path ?: continue
+        val f = java.io.File(path)
+        if (!f.exists() || f.delete()) { gone += s; runCatching { ctx.contentResolver.delete(s.uri, null, null) }; android.media.MediaScannerConnection.scanFile(ctx, arrayOf(path), null, null) }
+    }
+    return gone
+}
+
 private fun batteryOk(ctx: android.content.Context) =
     (ctx.getSystemService(android.content.Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(ctx.packageName)
 
@@ -777,6 +791,23 @@ fun SettingsDialog(vm: AppVm, dismiss: () -> Unit) {
                     FilterChip(selected = vm.autoRotate, onClick = { vm.chooseAutoRotate(true) }, label = { Text("Auto-rotate") })
                 }
                 Text("Auto-rotate switches to the landscape layout when you flip the phone.", fontSize = 12.sp, color = Muted)
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                var direct by remember { mutableStateOf(canDeleteDirect()) }
+                val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+                DisposableEffect(lifecycle) {
+                    val o = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) direct = canDeleteDirect() }
+                    lifecycle.addObserver(o); onDispose { lifecycle.removeObserver(o) }
+                }
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(PinkTint).padding(12.dp)) {
+                    Text("🗑 Deleting songs", fontWeight = FontWeight.Bold)
+                    Text(if (direct) "✅ All-files access is on: songs are deleted directly, without Android's confirmation screen (the app still asks you first)."
+                        else "Android's own delete screen can get stuck on some phones. Allow all-files access and the app deletes songs itself after your confirmation.", fontSize = 12.sp, color = Muted)
+                    if (!direct) Button(onClick = {
+                        try { ctx.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${ctx.packageName}"))) }
+                        catch (_: Exception) { runCatching { ctx.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) } }
+                    }, Modifier.padding(top = 6.dp)) { Text("Allow all-files access") }
+                }
             }
             val backupSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { it?.let(vm::createBackup) }
             val backupLoader = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::restoreBackup) }
@@ -1101,6 +1132,12 @@ fun DeleteSongHost(vm: AppVm) {
         confirmButton = {
             TextButton(onClick = {
                 vm.releaseForDelete(listOf(song))
+                if (canDeleteDirect()) {
+                    val ok = deleteDirect(ctx, listOf(song)).isNotEmpty()
+                    if (ok) vm.songDeleted(song) else vm.message = "Could not delete \"${song.title}\""
+                    vm.deleteTarget = null
+                    return@TextButton
+                }
                 try {
                     if (android.os.Build.VERSION.SDK_INT >= 30) {
                         val pi = android.provider.MediaStore.createDeleteRequest(ctx.contentResolver, listOf(song.uri))
@@ -1241,6 +1278,11 @@ fun BulkDeleteHost(vm: AppVm, done: () -> Unit) {
         dismissButton = { TextButton(onClick = { vm.bulkDelete = null }) { Text("Cancel") } },
         confirmButton = { TextButton(enabled = ok.isNotEmpty(), onClick = {
             pending = ok; vm.releaseForDelete(ok)
+            if (canDeleteDirect()) {
+                val gone = deleteDirect(ctx, ok)
+                if (gone.isNotEmpty()) vm.songsDeleted(gone, "song(s)")
+                vm.bulkDelete = null; done(); return@TextButton
+            }
             try {
                 if (android.os.Build.VERSION.SDK_INT >= 30) {
                     val pi = android.provider.MediaStore.createDeleteRequest(ctx.contentResolver, ok.map { it.uri })
