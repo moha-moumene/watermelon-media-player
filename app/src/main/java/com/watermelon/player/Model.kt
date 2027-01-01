@@ -176,7 +176,8 @@ object Relink {
         val durOk = if (ref.durMs > 0) c.filter { Math.abs(it.durationMs - ref.durMs) <= 2000 } else c
         val pool = durOk.ifEmpty { c }
         val best = if (ref.durMs > 0) pool.minByOrNull { Math.abs(it.durationMs - ref.durMs) }!! else pool.first()
-        val confident = durOk.isNotEmpty() && (durOk.size == 1 || (a != null && ref.durMs > 0 && durOk.count { Math.abs(it.durationMs - best.durationMs) <= 500 } == 1))
+        val haveClue = a != null || ref.durMs > 0 // a bare common title alone is never an automatic match
+        val confident = haveClue && durOk.isNotEmpty() && (durOk.size == 1 || (a != null && ref.durMs > 0 && durOk.count { Math.abs(it.durationMs - best.durationMs) <= 500 } == 1))
         return best to confident
     }
 }

@@ -188,7 +188,7 @@ fun WatermelonApp(vm: AppVm, requestAccess: () -> Unit) {
     vm.relink?.let { RelinkDialog(vm, it) }
     if (!vm.setupDone) SetupDialog(vm)
     if (showSettings) SettingsDialog(vm) { showSettings = false }
-    addTarget?.let { l -> AddToPlaylistDialog(vm, l) { addTarget = null; sel.clear() } }
+    addTarget?.let { l -> AddToPlaylistDialog(vm, l, { addTarget = null }, { sel.clear() }) }
 }
 
 @Composable
@@ -544,16 +544,16 @@ fun ToggleBtn(label: String, on: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-fun AddToPlaylistDialog(vm: AppVm, songs: List<Song>, dismiss: () -> Unit) {
+fun AddToPlaylistDialog(vm: AppVm, songs: List<Song>, dismiss: () -> Unit, onAdded: () -> Unit = {}) {
     var name by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = dismiss,
         confirmButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
         title = { Text(if (songs.size > 1) "Add ${songs.size} songs to playlist" else "Add to playlist") },
         text = { Column {
-            vm.playlists.forEach { p -> TextButton(onClick = { vm.addAllToPlaylist(p, songs); dismiss() }) { Text("📃 $p") } }
+            vm.playlists.forEach { p -> TextButton(onClick = { vm.addAllToPlaylist(p, songs); onAdded(); dismiss() }) { Text("📃 $p") } }
             OutlinedTextField(name, { name = it }, singleLine = true, label = { Text("New playlist name") })
-            TextButton(enabled = name.isNotBlank(), onClick = { vm.addAllToPlaylist(vm.createPlaylist(name), songs); dismiss() }) { Text("➕ Create and add") }
+            TextButton(enabled = name.isNotBlank(), onClick = { vm.addAllToPlaylist(vm.createPlaylist(name), songs); onAdded(); dismiss() }) { Text("➕ Create and add") }
         } }
     )
 }
@@ -810,7 +810,15 @@ fun SettingsDialog(vm: AppVm, dismiss: () -> Unit) {
                 }
             }
             val backupSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { it?.let(vm::createBackup) }
-            val backupLoader = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::restoreBackup) }
+            var restoreUri by remember { mutableStateOf<Uri?>(null) }
+            val backupLoader = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { restoreUri = it }
+            restoreUri?.let { u -> AlertDialog(
+                onDismissRequest = { restoreUri = null },
+                title = { Text("Restore this backup?") },
+                text = { Text("Playlists with the same name are replaced by the ones in the file. Favourites are added to the ones you have. Your other playlists stay.") },
+                confirmButton = { TextButton(onClick = { vm.restoreBackup(u); restoreUri = null }) { Text("Restore") } },
+                dismissButton = { TextButton(onClick = { restoreUri = null }) { Text("Cancel") } }
+            ) }
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(PinkTint).padding(12.dp)) {
                 Text("💾 Backup & restore", fontWeight = FontWeight.Bold)
                 Text("${vm.playlists.size} playlists, ${vm.favs.size} favourites, stars, radio favourites and settings go into one JSON file. Restore also reads older backups and plain .m3u playlists.", fontSize = 12.sp, color = Muted)

@@ -172,7 +172,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     private fun saveBad() = prefs.edit().putStringSet("bad", bad).apply()
     fun isBad(s: Song) = s.key in bad
     val badSongs get() = songs.filter { it.key in bad }
-    /** A song failed to play. Decide why before blaming the file: gone (deleted/moved) -> forget it everywhere; really damaged -> flag; otherwise a passing error, do nothing. */
+    /** A song failed to play. Decide why before blaming the file: missing -> say so; really damaged -> flag; otherwise a passing error, do nothing. */
     fun onPlaybackFailed(key: String) {
         val s = byKey[key]
         viewModelScope.launch {
@@ -184,7 +184,8 @@ class AppVm(app: Application) : AndroidViewModel(app) {
                     else -> 0
                 }
             }
-            when (verdict) { 1 -> purgeSongs(setOf(key)); 2 -> flagBad(key) }
+            // A missing file may only be an unmounted card or a busy phone: never wipe playlists because of it (use Relink or ⋮ → Remove).
+            when (verdict) { 1 -> message = "File not found: \"${s?.title ?: key.substringAfterLast('/')}\". Moved? Try Settings → Relink."; 2 -> flagBad(key) }
         }
     }
     /** Forget songs that no longer exist: playlists, favourites (and their order), stars, damaged flags and the play queue. */
@@ -374,8 +375,8 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     }
 
     // ---- backup / restore / relink (one JSON file)
-    private val backupStringKeys = listOf("radioFavUrls", "radioFavCc", "radioActiveCc", "favOrder", "ratings", "style", "out")
-    private val backupBoolKeys = listOf("rotate", "ignoreFocus")
+    private val backupStringKeys = listOf("radioFavUrls", "radioFavCc", "radioActiveCc", "favOrder", "ratings", "style")
+    private val backupBoolKeys = listOf("rotate")
     private fun entryJson(e: M3uEntry): JSONObject {
         val ref = Relink.refOf(e)
         return JSONObject().put("ref", e.ref).put("title", ref.title).put("artist", ref.artist ?: JSONObject.NULL).put("seconds", e.seconds)
@@ -476,7 +477,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
                 }
             }
             for (k in favs) {
-                if (k in paths) continue
+                if (k in paths || !k.startsWith("/")) continue
                 val m = meta.optJSONArray(k)
                 val ref = SongRef(m?.optString(0) ?: File(k).nameWithoutExtension, m?.optString(1)?.takeIf { it.isNotBlank() }, m?.optLong(2) ?: -1L)
                 val f = Relink.find(ref, all)
