@@ -33,8 +33,40 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.delay
+import android.app.Activity
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import androidx.activity.result.IntentSenderRequest
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.zIndex
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private fun fmt(ms: Long): String { val s = ms / 1000; return "%d:%02d".format(s / 60, s % 60) }
+
+/** Multi-select state shared by the song lists. */
+class Sel {
+    var on by mutableStateOf(false)
+    val keys = mutableStateListOf<String>()
+    var pool by mutableStateOf<List<Song>>(emptyList())
+    var onDelete: (List<Song>) -> Unit = {}
+    fun start(s: Song) { on = true; keys.clear(); keys.add(s.key) }
+    fun toggle(s: Song) { if (s.key in keys) keys.remove(s.key) else keys.add(s.key); if (keys.isEmpty()) on = false }
+    fun clear() { on = false; keys.clear() }
+    fun selectAll() { on = true; keys.clear(); keys.addAll(pool.map { it.key }) }
+    fun chosen() = pool.filter { it.key in keys }
+}
+
+/** State of a row being dragged by its ☰ handle. */
+class DragState { var id by mutableStateOf<String?>(null); var dy by mutableFloatStateOf(0f) }
 
 @Composable
 fun WatermelonApp(vm: AppVm, requestAccess: () -> Unit) {
@@ -43,12 +75,64 @@ fun WatermelonApp(vm: AppVm, requestAccess: () -> Unit) {
     var openPl by rememberSaveable { mutableStateOf<String?>(null) }
     var showNow by rememberSaveable { mutableStateOf(false) }
     var addTarget by remember { mutableStateOf<List<Song>?>(null) }
-    var showSettings by remember { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
     var showBoost by remember { mutableStateOf(false) }
     var openFolder by rememberSaveable { mutableStateOf<String?>(null) }
+    val sel = remember { Sel() }
+    sel.onDelete = { vm.bulkDelete = it }
+    val land = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val act = LocalContext.current as? Activity
+    LaunchedEffect(vm.autoRotate) {
+        act?.requestedOrientation = if (vm.autoRotate) ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+    }
     val snack = remember { SnackbarHostState() }
     LaunchedEffect(vm.message) { vm.message?.let { snack.showSnackbar(it); vm.message = null } }
-    BackHandler(showNow || openPl != null || openFolder != null || tab >= 4) { if (showNow) showNow = false else if (openPl != null) openPl = null else if (openFolder != null) openFolder = null else tab = 0 }
+    BackHandler(showNow || openPl != null || openFolder != null || tab >= 4 || sel.on) {
+        if (sel.on) sel.clear() else if (showNow) showNow = false else if (openPl != null) openPl = null else if (openFolder != null) openFolder = null else tab = 0
+    }
+    fun pick(i: Int) { tab = i; openPl = null; openFolder = null; sel.clear() }
+    val navTabs = listOf("🎵" to "Songs", "📁" to "Folders", "📃" to "Lists", "📻" to "Radio")
+
+    @Composable fun Header() {
+        if (sel.on) Row(
+            Modifier.fillMaxWidth().background(Seed).then(if (land) Modifier else Modifier.statusBarsPadding()).padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(onClick = { sel.clear() }) { Text("✕", color = Color.White, fontSize = 18.sp) }
+            Text("${sel.keys.size} selected", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            TextButton(onClick = { sel.selectAll() }) { Text("Select all", color = Color.White) }
+        } else Row(
+            Modifier.fillMaxWidth().background(MelonRed.copy(alpha = 0.93f)).then(if (land) Modifier else Modifier.statusBarsPadding()).padding(horizontal = 12.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Image(painterResource(R.drawable.ic_watermelon), null, Modifier.size(26.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Watermelon", color = Color.White, fontWeight = FontWeight.Black, fontSize = 17.sp)
+            if (vm.style != UiStyle.CAR && !land) Text(" Media Player", color = Color(0xFFFFD6DB), fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp))
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = { pick(4) }, contentPadding = PaddingValues(2.dp), modifier = Modifier.defaultMinSize(minWidth = 36.dp, minHeight = 36.dp)) { Text("❤️", fontSize = 17.sp) }
+            TextButton(onClick = { pick(5) }, contentPadding = PaddingValues(2.dp), modifier = Modifier.defaultMinSize(minWidth = 36.dp, minHeight = 36.dp)) { Text("🎚️", fontSize = 17.sp) }
+            TextButton(onClick = { showSettings = true }, contentPadding = PaddingValues(2.dp), modifier = Modifier.defaultMinSize(minWidth = 36.dp, minHeight = 36.dp)) { Text("⚙️", fontSize = 17.sp) }
+        }
+    }
+    @Composable fun SelBar() {
+        if (!sel.on) return
+        Row(Modifier.fillMaxWidth().background(Surf).padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton(onClick = { sel.chosen().reversed().forEach(vm::playNext); vm.message = "Queued ${sel.keys.size} next"; sel.clear() }) { Text("▶ Next") }
+            if (vm.style != UiStyle.CAR) OutlinedButton(onClick = { sel.onDelete(sel.chosen()) }) { Text("🗑") }
+            Button(onClick = { addTarget = sel.chosen() }) { Text("➕ Add to playlist") }
+        }
+    }
+    @Composable fun Content() {
+        when (tab) {
+            0 -> SongsTab(vm, vm.songs, true, requestAccess, sel, land, { addTarget = it }) { addTarget = listOf(it) }
+            1 -> FoldersTab(vm, openFolder, { openFolder = it }, { addTarget = it }, sel, land) { addTarget = listOf(it) }
+            2 -> PlaylistsTab(vm, openPl, { openPl = it }) { addTarget = listOf(it) }
+            3 -> RadioTab(vm)
+            4 -> SongsTab(vm, vm.favSongs, false, requestAccess, sel, land, { addTarget = it }) { addTarget = listOf(it) }
+            5 -> EqScreen()
+        }
+    }
 
     Surface(Modifier.fillMaxSize(), color = Cream, contentColor = Seed) { Box(Modifier.fillMaxSize()) {
         // Soft, faded melon behind every screen; bars and cards are semi-transparent and slide over it.
@@ -57,31 +141,37 @@ fun WatermelonApp(vm: AppVm, requestAccess: () -> Unit) {
             Modifier.align(Alignment.Center).fillMaxWidth(0.95f).aspectRatio(1f).offset(x = 40.dp, y = 20.dp).rotate(-8f),
             contentScale = androidx.compose.ui.layout.ContentScale.Fit, alpha = if (Pal.dark) 0.05f else 0.07f
         )
-        Scaffold(
+        if (land) Row(Modifier.fillMaxSize().displayCutoutPadding()) {
+            Column(
+                Modifier.fillMaxHeight().width(62.dp).background(Surf.copy(alpha = 0.85f)).verticalScroll(rememberScrollState()).padding(vertical = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                navTabs.forEachIndexed { i, (e, l) ->
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 1.dp).clip(RoundedCornerShape(12.dp))
+                            .background(if (tab == i) PinkTint else Color.Transparent).clickable { pick(i) }.padding(vertical = 5.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) { Text(e, fontSize = 18.sp); Text(l, fontSize = 10.sp, color = if (tab == i) MelonRed else Seed, fontWeight = if (tab == i) FontWeight.Bold else FontWeight.Normal) }
+                }
+            }
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                Header()
+                Box(Modifier.weight(1f).fillMaxWidth()) { Content(); SnackbarHost(snack, Modifier.align(Alignment.BottomCenter)) }
+                SelBar()
+                vm.current?.let { MiniPlayer(vm, { showBoost = true }) { showNow = true } }
+            }
+        } else Scaffold(
             containerColor = Color.Transparent,
             snackbarHost = { SnackbarHost(snack) },
-            topBar = {
-                Row(
-                    Modifier.fillMaxWidth().background(MelonRed.copy(alpha = 0.93f)).statusBarsPadding().padding(horizontal = 12.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Image(painterResource(R.drawable.ic_watermelon), null, Modifier.size(26.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Watermelon", color = Color.White, fontWeight = FontWeight.Black, fontSize = 17.sp)
-                    if (vm.style != UiStyle.CAR) Text(" Media Player", color = Color(0xFFFFD6DB), fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp))
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick = { tab = 4; openPl = null; openFolder = null }, contentPadding = PaddingValues(2.dp), modifier = Modifier.defaultMinSize(minWidth = 36.dp, minHeight = 36.dp)) { Text("❤️", fontSize = 17.sp) }
-                    TextButton(onClick = { tab = 5; openPl = null; openFolder = null }, contentPadding = PaddingValues(2.dp), modifier = Modifier.defaultMinSize(minWidth = 36.dp, minHeight = 36.dp)) { Text("🎚️", fontSize = 17.sp) }
-                    TextButton(onClick = { showSettings = true }, contentPadding = PaddingValues(2.dp), modifier = Modifier.defaultMinSize(minWidth = 36.dp, minHeight = 36.dp)) { Text("⚙️", fontSize = 17.sp) }
-                }
-            },
+            topBar = { Header() },
             bottomBar = {
                 Column {
+                    SelBar()
                     vm.current?.let { MiniPlayer(vm, { showBoost = true }) { showNow = true } }
                     NavigationBar(Modifier.height(if (vm.style == UiStyle.CAR) 70.dp else 54.dp), containerColor = Surf.copy(alpha = 0.82f), tonalElevation = 0.dp) {
-                        listOf("🎵" to "Songs", "📁" to "Folders", "📃" to "Lists", "📻" to "Radio").forEachIndexed { i, (e, l) ->
+                        navTabs.forEachIndexed { i, (e, l) ->
                             NavigationBarItem(
-                                selected = tab == i, onClick = { tab = i; openPl = null; openFolder = null },
+                                selected = tab == i, onClick = { pick(i) },
                                 icon = { Text(e, fontSize = 17.sp) }, label = { Text(l, fontSize = 10.sp) }, alwaysShowLabel = true,
                                 colors = NavigationBarItemDefaults.colors(indicatorColor = PinkTint, selectedTextColor = MelonRed)
                             )
@@ -89,48 +179,40 @@ fun WatermelonApp(vm: AppVm, requestAccess: () -> Unit) {
                     }
                 }
             }
-        ) { pad ->
-            Box(Modifier.padding(pad).fillMaxSize()) {
-                when (tab) {
-                    0 -> SongsTab(vm, vm.songs, true, requestAccess) { addTarget = listOf(it) }
-                    1 -> FoldersTab(vm, openFolder, { openFolder = it }, { addTarget = it }) { addTarget = listOf(it) }
-                    2 -> PlaylistsTab(vm, openPl, { openPl = it }) { addTarget = listOf(it) }
-                    3 -> RadioTab(vm)
-                    4 -> SongsTab(vm, vm.favSongs, false, requestAccess) { addTarget = listOf(it) }
-                    5 -> EqScreen()
-                }
-            }
-        }
-        if (showNow && vm.current != null) NowPlaying(vm, { showNow = false }) { addTarget = listOf(it) }
+        ) { pad -> Box(Modifier.padding(pad).fillMaxSize()) { Content() } }
+        if (showNow && vm.current != null) NowPlaying(vm, land, { showNow = false }) { addTarget = listOf(it) }
     } }
     if (showBoost) BoostDialog(vm) { showBoost = false }
     DeleteSongHost(vm)
+    BulkDeleteHost(vm) { sel.clear() }
+    vm.relink?.let { RelinkDialog(vm, it) }
     if (!vm.setupDone) SetupDialog(vm)
     if (showSettings) SettingsDialog(vm) { showSettings = false }
-    addTarget?.let { l -> AddToPlaylistDialog(vm, l) { addTarget = null } }
+    addTarget?.let { l -> AddToPlaylistDialog(vm, l) { addTarget = null; sel.clear() } }
 }
 
 @Composable
-fun SongsTab(vm: AppVm, allSongs: List<Song>, searchable: Boolean, requestAccess: () -> Unit, onAdd: (Song) -> Unit) {
+fun SongsTab(vm: AppVm, allSongs: List<Song>, searchable: Boolean, requestAccess: () -> Unit, sel: Sel, land: Boolean, onAddAll: (List<Song>) -> Unit, onAdd: (Song) -> Unit) {
     var q by remember { mutableStateOf("") }
     // Songs tab can be viewed as: 0 all songs, 1 by artist, 2 by album. `sel` = the artist / album opened.
     var mode by rememberSaveable { mutableIntStateOf(0) }
-    var sel by rememberSaveable { mutableStateOf<String?>(null) }
-    BackHandler(searchable && sel != null) { sel = null }
+    var opened by rememberSaveable { mutableStateOf<String?>(null) }
+    BackHandler(searchable && opened != null) { opened = null }
     var saveFavs by remember { mutableStateOf(false) }
     var plName by remember { mutableStateOf("") }
     var minStars by rememberSaveable { mutableIntStateOf(1) }
-    val list = remember(allSongs, mode, sel, minStars, vm.ratings) {
+    val list = remember(allSongs, mode, opened, minStars, vm.ratings) {
         when {
             searchable && mode == 3 -> allSongs.filter { vm.rating(it) >= minStars }.sortedByDescending { vm.rating(it) }
-            !searchable || sel == null -> allSongs
-            mode == 1 -> allSongs.filter { it.artist == sel }
-            mode == 2 -> allSongs.filter { it.album == sel }
+            !searchable || opened == null -> allSongs
+            mode == 1 -> allSongs.filter { it.artist == opened }
+            mode == 2 -> allSongs.filter { it.album == opened }
             else -> allSongs
         }
     }
-    val shown = remember(list, q) { if (q.isBlank()) list else list.filter { it.title.contains(q, true) || it.artist.contains(q, true) || it.album.contains(q, true) } }
-    if (searchable && (mode == 1 || mode == 2) && sel == null) {
+    val shown = remember(list, q) { Search.filter(list, q) }
+    SideEffect { if (!(searchable && (mode == 1 || mode == 2) && opened == null)) sel.pool = shown }
+    if (searchable && (mode == 1 || mode == 2) && opened == null) {
         // Group list: artists, or albums with their artist.
         val groups = remember(allSongs, mode) {
             if (mode == 1) allSongs.groupBy { it.artist }.map { (k, v) -> Triple(k, k, "${v.size} songs") }
@@ -141,7 +223,7 @@ fun SongsTab(vm: AppVm, allSongs: List<Song>, searchable: Boolean, requestAccess
             }
         }.sortedBy { it.first.lowercase() }.filter { q.isBlank() || it.first.contains(q, true) || it.third.contains(q, true) }
         Column(Modifier.fillMaxSize()) {
-            SongsModeChips(mode) { mode = it; sel = null }
+            SongsModeChips(mode) { mode = it; opened = null }
             OutlinedTextField(
                 q, { q = it }, Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), singleLine = true,
                 placeholder = { Text(if (mode == 1) "🔍 Search artists" else "🔍 Search albums or artists", fontSize = 14.sp) }, shape = RoundedCornerShape(20.dp), textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp)
@@ -149,7 +231,7 @@ fun SongsTab(vm: AppVm, allSongs: List<Song>, searchable: Boolean, requestAccess
             if (groups.isEmpty()) Text("Nothing to show.", Modifier.padding(16.dp))
             LazyColumn(Modifier.fillMaxSize()) {
                 items(groups, key = { it.first }) { (key, title, sub) ->
-                    Row(Modifier.fillMaxWidth().clickable { sel = key }.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().clickable { opened = key }.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(MintTint), Alignment.Center) { Text(if (mode == 1) "🎤" else "💿", fontSize = 16.sp) }
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
@@ -164,11 +246,11 @@ fun SongsTab(vm: AppVm, allSongs: List<Song>, searchable: Boolean, requestAccess
         return
     }
     Column(Modifier.fillMaxSize()) {
-        if (searchable) SongsModeChips(mode) { mode = it; sel = null }
-        if (searchable && sel != null) Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { sel = null }) { Text("←", color = Seed, fontSize = 20.sp) }
+        if (searchable) SongsModeChips(mode) { mode = it; opened = null }
+        if (searchable && opened != null) Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { opened = null }) { Text("←", color = Seed, fontSize = 20.sp) }
             Column(Modifier.weight(1f)) {
-                Text(sel!!, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(opened!!, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (mode == 2) {
                     val artists = list.map { it.artist }.distinct()
                     Text("🎤 " + (if (artists.size == 1) artists[0] else "Various artists"), fontSize = 12.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -203,20 +285,29 @@ fun SongsTab(vm: AppVm, allSongs: List<Song>, searchable: Boolean, requestAccess
                 else OutlinedButton(onClick = { vm.player.shuffleModeEnabled = true; vm.play(shown, (shown.indices).random()) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp), modifier = Modifier.height(32.dp)) { Text("🔀 Shuffle", fontSize = 13.sp) }
                 if (!searchable) OutlinedButton(onClick = { saveFavs = true }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp), modifier = Modifier.height(32.dp)) { Text("📃 Save as playlist", fontSize = 13.sp) }
             }
+            if (!sel.on) Row(Modifier.padding(horizontal = 12.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { onAddAll(shown) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp), modifier = Modifier.height(30.dp)) { Text("➕ Add all ${shown.size} to playlist", fontSize = 12.sp) }
+                OutlinedButton(onClick = { sel.selectAll() }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp), modifier = Modifier.height(30.dp)) { Text("☑ Select", fontSize = 12.sp) }
+            }
+            if (!sel.on && q.isNotBlank()) Text("${shown.size} results, artist matches first", Modifier.padding(start = 16.dp), fontSize = 11.sp, color = Muted)
             val listState = rememberLazyListState()
             val focus = rememberReorderFocus(listState, shown.map { it.key })
-            LazyColumn(Modifier.fillMaxSize(), state = listState) {
+            val drag = remember { DragState() }
+            val shownKeys = shown.map { it.key }
+            if (land && searchable) LazyVerticalGrid(GridCells.Fixed(2), Modifier.fillMaxSize()) {
+                gridItemsIndexed(shown, key = { _, s -> s.key }) { i, s ->
+                    SongRow(vm, s, onPlay = { vm.play(shown, i) }, onAdd = { onAdd(s) }, sel = sel)
+                }
+            } else LazyColumn(Modifier.fillMaxSize(), state = listState) {
                 itemsIndexed(shown, key = { _, s -> s.key }) { i, s ->
-                    SongRow(vm, s, onPlay = { vm.play(shown, i) }, onAdd = { onAdd(s) }, highlight = !searchable && focus.key == s.key) {
-                        if (!searchable) {
-                            val last = shown.size - 1
-                            ReorderButtons(i, last,
-                                onTop = { focus.mark(s.key, top = true); vm.moveFav(s.key, -i) },
-                                onUp = { focus.mark(s.key); vm.moveFav(s.key, -1) },
-                                onDown = { focus.mark(s.key); vm.moveFav(s.key, 1) },
-                                onBottom = { focus.mark(s.key, bottom = true); vm.moveFav(s.key, last - i) })
-                        }
-                    }
+                    val last = shown.size - 1
+                    SongRow(vm, s, onPlay = { vm.play(shown, i) }, onAdd = { onAdd(s) }, highlight = !searchable && focus.key == s.key, sel = sel,
+                        modifier = if (drag.id == s.key) Modifier.zIndex(1f).graphicsLayer { translationY = drag.dy } else Modifier,
+                        leading = if (!searchable) ({ DragHandle(s.key, shownKeys, listState, focus, drag) { from, d -> vm.moveFav(shownKeys[from], d) } }) else null,
+                        menuExtra = if (!searchable) ({ close ->
+                            DropdownMenuItem(text = { Text("⤒ Move to top") }, enabled = i > 0, onClick = { close(); focus.mark(s.key, top = true); vm.moveFav(s.key, -i) })
+                            DropdownMenuItem(text = { Text("⤓ Move to bottom") }, enabled = i < last, onClick = { close(); focus.mark(s.key, bottom = true); vm.moveFav(s.key, last - i) })
+                        }) else null)
                 }
             }
         }
@@ -230,6 +321,36 @@ fun SongsTab(vm: AppVm, allSongs: List<Song>, searchable: Boolean, requestAccess
     )
 }
 
+/** ☰ handle: press and drag to move the row; neighbours swap as you pass over them. */
+@Composable
+fun DragHandle(itemKey: String, keys: List<String>, lazy: LazyListState, focus: ReorderFocus, st: DragState, move: (from: Int, delta: Int) -> Unit) {
+    val keysNow by rememberUpdatedState(keys)
+    val moveNow by rememberUpdatedState(move)
+    Box(
+        Modifier.size(width = 28.dp, height = 36.dp).pointerInput(itemKey) {
+            detectDragGestures(
+                onDragStart = { st.id = itemKey; st.dy = 0f; focus.clear() },
+                onDragEnd = { st.id = null; st.dy = 0f },
+                onDragCancel = { st.id = null; st.dy = 0f },
+                onDrag = { change, amt ->
+                    change.consume(); st.dy += amt.y
+                    val cur = keysNow.indexOf(itemKey)
+                    val infos = lazy.layoutInfo.visibleItemsInfo
+                    val me = infos.firstOrNull { it.key == itemKey } ?: return@detectDragGestures
+                    val nb = if (st.dy > 0) cur + 1 else cur - 1
+                    val other = infos.firstOrNull { it.index == nb && it.key != itemKey } ?: return@detectDragGestures
+                    val center = me.offset + me.size / 2f + st.dy
+                    val mid = other.offset + other.size / 2f
+                    if ((st.dy > 0 && center > mid) || (st.dy < 0 && center < mid)) {
+                        moveNow(cur, nb - cur)
+                        st.dy += if (nb > cur) -other.size.toFloat() else other.size.toFloat()
+                    }
+                }
+            )
+        }, Alignment.Center
+    ) { Text("☰", fontSize = 18.sp, color = Muted) }
+}
+
 @Composable
 fun SongsModeChips(mode: Int, set: (Int) -> Unit) {
     Row(Modifier.padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -239,8 +360,12 @@ fun SongsModeChips(mode: Int, set: (Int) -> Unit) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun SongRow(vm: AppVm, s: Song, onPlay: () -> Unit, onAdd: () -> Unit, highlight: Boolean = false, trailing: @Composable RowScope.() -> Unit = {}) {
+fun SongRow(
+    vm: AppVm, s: Song, onPlay: () -> Unit, onAdd: () -> Unit, highlight: Boolean = false, sel: Sel? = null, modifier: Modifier = Modifier,
+    leading: (@Composable () -> Unit)? = null, menuExtra: (@Composable (() -> Unit) -> Unit)? = null, trailing: @Composable RowScope.() -> Unit = {}
+) {
     var menu by remember { mutableStateOf(false) }
     var rate by remember { mutableStateOf(false) }
     if (rate) AlertDialog(
@@ -253,19 +378,30 @@ fun SongRow(vm: AppVm, s: Song, onPlay: () -> Unit, onAdd: () -> Unit, highlight
         confirmButton = { TextButton(onClick = { rate = false }) { Text("Close") } }
     )
     val playing = vm.current?.key == s.key
+    val selecting = sel?.on == true
+    val picked = selecting && s.key in sel!!.keys
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onPlay).padding(horizontal = 6.dp, vertical = 1.dp).clip(RoundedCornerShape(14.dp)).background(if (highlight) MelonRed.copy(alpha = 0.22f) else if (playing) PinkTint else Color.Transparent).padding(horizontal = 8.dp, vertical = 4.dp),
+        modifier.fillMaxWidth()
+            .combinedClickable(onClick = { if (selecting) sel!!.toggle(s) else onPlay() }, onLongClick = { sel?.let { if (it.on) it.toggle(s) else it.start(s) } })
+            .padding(horizontal = 6.dp, vertical = 1.dp).clip(RoundedCornerShape(14.dp))
+            .background(if (picked) PinkTint else if (highlight) MelonRed.copy(alpha = 0.22f) else if (playing && !selecting) PinkTint else Color.Transparent).padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(if (playing) MelonRed else MintTint), Alignment.Center) {
+        if (!selecting) leading?.invoke()
+        if (selecting) Box(Modifier.size(32.dp), Alignment.Center) {
+            Box(Modifier.size(22.dp).clip(RoundedCornerShape(6.dp)).background(if (picked) MelonRed else Color.Transparent).border(2.dp, if (picked) MelonRed else Muted, RoundedCornerShape(6.dp)), Alignment.Center) {
+                if (picked) Text("✓", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black)
+            }
+        } else Box(Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(if (playing) MelonRed else MintTint), Alignment.Center) {
             Text(if (playing) "♪" else s.title.take(1).uppercase(), color = if (playing) Color.White else RindGreen, fontWeight = FontWeight.Black, fontSize = 15.sp)
         }
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             val bad = vm.isBad(s)
-            Text((if (bad) "⚠️ " else "") + s.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = if (bad) Muted else Color.Unspecified)
+            Text((if (bad) "⚠️ " else "") + s.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = if (bad) Muted else Color.Unspecified)
             Text(if (bad) "Damaged or unfinished file" else (vm.rating(s).let { if (it > 0) "★".repeat(it) + "  ·  " else "" }) + s.artist + if (s.durationMs > 0) "  ·  ${fmt(s.durationMs)}" else "", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp, color = if (bad) MelonRed else Muted)
         }
+        if (!selecting) {
         trailing()
         TextButton(onClick = { vm.toggleFav(s) }, contentPadding = PaddingValues(4.dp), modifier = Modifier.defaultMinSize(minWidth = 34.dp, minHeight = 34.dp)) {
             Text(if (vm.isFav(s)) "❤️" else "🤍", fontSize = 17.sp)
@@ -276,8 +412,11 @@ fun SongRow(vm: AppVm, s: Song, onPlay: () -> Unit, onAdd: () -> Unit, highlight
                 DropdownMenuItem(text = { Text("Play next") }, onClick = { menu = false; vm.playNext(s) })
                 DropdownMenuItem(text = { Text("Add to playlist…") }, onClick = { menu = false; onAdd() })
                 DropdownMenuItem(text = { Text("⭐ Rate…") }, onClick = { menu = false; rate = true })
+                if (sel != null) DropdownMenuItem(text = { Text("☑ Select several…") }, onClick = { menu = false; sel.start(s) })
+                menuExtra?.invoke { menu = false }
                 if (vm.canDelete(s)) DropdownMenuItem(text = { Text("🗑 Delete from phone…", color = MelonRed) }, onClick = { menu = false; vm.deleteTarget = s })
             }
+        }
         }
     }
 }
@@ -306,7 +445,7 @@ fun MiniPlayer(vm: AppVm, onBoost: () -> Unit, expand: () -> Unit) {
 }
 
 @Composable
-fun NowPlaying(vm: AppVm, close: () -> Unit, onAdd: (Song) -> Unit) {
+fun NowPlaying(vm: AppVm, land: Boolean, close: () -> Unit, onAdd: (Song) -> Unit) {
     val s = vm.current ?: return
     var pos by remember { mutableLongStateOf(0L) }
     var dragging by remember { mutableStateOf<Float?>(null) }
@@ -316,17 +455,15 @@ fun NowPlaying(vm: AppVm, close: () -> Unit, onAdd: (Song) -> Unit) {
     LaunchedEffect(s) { while (true) { pos = vm.player.currentPosition; delay(400) } }
     val dur = vm.player.duration.takeIf { it > 0 } ?: s.durationMs
     val wob by rememberInfiniteTransition(label = "w").animateFloat(-6f, 6f, infiniteRepeatable(tween(600, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "r")
-    Surface(Modifier.fillMaxSize(), color = Cream) {
-        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    val topRow: @Composable () -> Unit = {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = close) { Text("⌄ Back", color = Seed) }
                 Spacer(Modifier.weight(1f))
                 if (vm.sleepEndsAt > 0) Text("😴 ${((vm.sleepEndsAt - System.currentTimeMillis()) / 60000 + 1)} min", fontSize = 13.sp)
             }
-            Spacer(Modifier.weight(1f))
-            Image(painterResource(R.drawable.ic_watermelon), null, Modifier.size(260.dp).rotate(if (vm.playingNow) wob else 0f))
-            Spacer(Modifier.weight(1f))
-            Text(s.title, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+    val info: @Composable () -> Unit = {
+            Text(s.title, fontSize = if (land) 18.sp else 22.sp, fontWeight = FontWeight.ExtraBold, maxLines = if (land) 3 else 2, overflow = TextOverflow.Ellipsis)
             Text(s.artist, color = Muted)
             vm.casting?.let { Text("📡 Playing on ${it.name}", color = RindGreen, fontWeight = FontWeight.SemiBold) }
             run {
@@ -342,7 +479,7 @@ fun NowPlaying(vm: AppVm, close: () -> Unit, onAdd: (Song) -> Unit) {
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
                 ToggleBtn(if (vm.shuffle) "🔀" else "🔀", vm.shuffle, vm::toggleShuffle)
                 TextButton(onClick = vm::prev) { Text("⏮", fontSize = 30.sp) }
-                Box(Modifier.size(72.dp).clip(CircleShape).background(MelonRed).clickable(onClick = vm::togglePlay), Alignment.Center) {
+                Box(Modifier.size(if (land) 56.dp else 72.dp).clip(CircleShape).background(MelonRed).clickable(onClick = vm::togglePlay), Alignment.Center) {
                     Text(if (vm.playingNow) "⏸" else "▶", fontSize = 30.sp, color = Color.White)
                 }
                 TextButton(onClick = vm::next) { Text("⏭", fontSize = 30.sp) }
@@ -356,6 +493,19 @@ fun NowPlaying(vm: AppVm, close: () -> Unit, onAdd: (Song) -> Unit) {
                 if (vm.canDelete(s)) ToggleBtn("🗑", false) { vm.deleteTarget = s }
                 if (vm.boostAvailable) ToggleBtn("🔊", vm.boostDb > 0) { boostDlg = true }
             }
+    }
+    Surface(Modifier.fillMaxSize(), color = Cream) {
+        if (land) Row(Modifier.fillMaxSize().displayCutoutPadding().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f).fillMaxHeight(), Alignment.Center) {
+                Image(painterResource(R.drawable.ic_watermelon), null, Modifier.fillMaxHeight(0.7f).aspectRatio(1f).rotate(if (vm.playingNow) wob else 0f))
+            }
+            Column(Modifier.weight(1.3f).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.Center) { topRow(); info() }
+        } else Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            topRow()
+            Spacer(Modifier.weight(1f))
+            Image(painterResource(R.drawable.ic_watermelon), null, Modifier.size(260.dp).rotate(if (vm.playingNow) wob else 0f))
+            Spacer(Modifier.weight(1f))
+            info()
         }
     }
     if (sleepDlg) AlertDialog(
@@ -462,19 +612,27 @@ fun PlaylistDetail(vm: AppVm, name: String, back: () -> Unit, onAdd: (Song) -> U
         val keys = remember(entries) { val seen = HashMap<String, Int>(); entries.map { (e, _) -> val n = seen.merge(e.ref, 1, Int::plus)!!; "${e.ref}#$n" } }
         val listState = rememberLazyListState()
         val focus = rememberReorderFocus(listState, keys)
+        val drag = remember { DragState() }
+        if (entries.isNotEmpty()) Text("Hold ☰ and drag to reorder. ⋮ has move to top or bottom.", Modifier.padding(start = 16.dp, top = 4.dp), fontSize = 11.sp, color = Muted)
         LazyColumn(state = listState) {
             itemsIndexed(entries, key = { i, _ -> keys[i] }) { i, (e, s) ->
                 val last = entries.size - 1
-                if (s != null) SongRow(vm, s, onPlay = { vm.play(playable, playable.indexOf(s).coerceAtLeast(0)) }, onAdd = { onAdd(s) }, highlight = focus.key == keys[i]) {
-                    ReorderButtons(i, last,
-                        onTop = { focus.mark(keys[i], top = true); vm.moveInPlaylist(name, i, -i) },
-                        onUp = { focus.mark(keys[i]); vm.moveInPlaylist(name, i, -1) },
-                        onDown = { focus.mark(keys[i]); vm.moveInPlaylist(name, i, 1) },
-                        onBottom = { focus.mark(keys[i], bottom = true); vm.moveInPlaylist(name, i, last - i) })
-                    TextButton(onClick = { vm.removeFromPlaylist(name, i) }, contentPadding = PaddingValues(2.dp), modifier = Modifier.defaultMinSize(28.dp)) { Text("✕", color = MelonRed) }
-                } else Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("❓ ${e.title ?: e.ref} (not on this device)", color = Muted, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    TextButton(onClick = { vm.removeFromPlaylist(name, i) }) { Text("✕", color = MelonRed) }
+                val k = keys[i]
+                val rowMod = if (drag.id == k) Modifier.zIndex(1f).graphicsLayer { translationY = drag.dy } else Modifier
+                val handle: @Composable () -> Unit = { DragHandle(k, keys, listState, focus, drag) { from, d -> vm.moveInPlaylist(name, from, d) } }
+                val extra: @Composable (() -> Unit) -> Unit = { close ->
+                    DropdownMenuItem(text = { Text("⤒ Move to top") }, enabled = i > 0, onClick = { close(); focus.mark(k, top = true); vm.moveInPlaylist(name, i, -i) })
+                    DropdownMenuItem(text = { Text("⤓ Move to bottom") }, enabled = i < last, onClick = { close(); focus.mark(k, bottom = true); vm.moveInPlaylist(name, i, last - i) })
+                    DropdownMenuItem(text = { Text("✕ Remove from playlist", color = MelonRed) }, onClick = { close(); vm.removeFromPlaylist(name, i) })
+                }
+                if (s != null) SongRow(vm, s, onPlay = { vm.play(playable, playable.indexOf(s).coerceAtLeast(0)) }, onAdd = { onAdd(s) }, highlight = focus.key == k, modifier = rowMod, leading = handle, menuExtra = extra)
+                else Row(rowMod.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    handle()
+                    Column(Modifier.weight(1f)) {
+                        Text("❓ ${e.title ?: e.ref}", color = Muted, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
+                        Text("Not on this device. Settings → Relink can find it.", fontSize = 11.sp, color = Muted)
+                    }
+                    TextButton(onClick = { vm.removeFromPlaylist(name, i) }, contentPadding = PaddingValues(4.dp)) { Text("✕", color = MelonRed) }
                 }
             }
         }
@@ -525,10 +683,11 @@ fun EqScreen() {
 
 
 @Composable
-fun FoldersTab(vm: AppVm, open: String?, setOpen: (String?) -> Unit, onAddAll: (List<Song>) -> Unit, onAdd: (Song) -> Unit) {
+fun FoldersTab(vm: AppVm, open: String?, setOpen: (String?) -> Unit, onAddAll: (List<Song>) -> Unit, sel: Sel, land: Boolean, onAdd: (Song) -> Unit) {
     val folders = remember(vm.songs) { vm.folders() }
     val songs = open?.let { o -> folders.firstOrNull { it.first == o }?.second }
     if (open != null && songs != null) {
+        SideEffect { sel.pool = songs }
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { setOpen(null) }) { Text("←", color = Seed, fontSize = 20.sp) }
@@ -540,10 +699,11 @@ fun FoldersTab(vm: AppVm, open: String?, setOpen: (String?) -> Unit, onAddAll: (
             Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { vm.play(songs, 0) }) { Text("▶ Play folder") }
                 OutlinedButton(onClick = { vm.player.shuffleModeEnabled = true; vm.play(songs, songs.indices.random()) }) { Text("🔀") }
-                OutlinedButton(onClick = { onAddAll(songs) }) { Text("➕ Playlist") }
+                OutlinedButton(onClick = { onAddAll(songs) }) { Text("➕ Add all") }
+                OutlinedButton(onClick = { sel.selectAll() }) { Text("☑") }
             }
-            LazyColumn(Modifier.fillMaxSize()) {
-                itemsIndexed(songs, key = { _, s -> s.key }) { i, s -> SongRow(vm, s, onPlay = { vm.play(songs, i) }, onAdd = { onAdd(s) }) }
+            LazyVerticalGrid(GridCells.Fixed(if (land) 2 else 1), Modifier.fillMaxSize()) {
+                gridItemsIndexed(songs, key = { _, s -> s.key }) { i, s -> SongRow(vm, s, onPlay = { vm.play(songs, i) }, onAdd = { onAdd(s) }, sel = sel) }
             }
         }
         return
@@ -610,6 +770,27 @@ fun SettingsDialog(vm: AppVm, dismiss: () -> Unit) {
         title = { Text("⚙️ Settings") },
         text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             var showDup by remember { mutableStateOf(false) }
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(PinkTint).padding(12.dp)) {
+                Text("🔄 Screen rotation", fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(selected = !vm.autoRotate, onClick = { vm.chooseAutoRotate(false) }, label = { Text("Portrait only") })
+                    FilterChip(selected = vm.autoRotate, onClick = { vm.chooseAutoRotate(true) }, label = { Text("Auto-rotate") })
+                }
+                Text("Auto-rotate switches to the landscape layout when you flip the phone.", fontSize = 12.sp, color = Muted)
+            }
+            val backupSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { it?.let(vm::createBackup) }
+            val backupLoader = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::restoreBackup) }
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(PinkTint).padding(12.dp)) {
+                Text("💾 Backup & restore", fontWeight = FontWeight.Bold)
+                Text("${vm.playlists.size} playlists, ${vm.favs.size} favourites, stars, radio favourites and settings go into one JSON file. Restore also reads older backups and plain .m3u playlists.", fontSize = 12.sp, color = Muted)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+                    Button(onClick = { backupSaver.launch("watermelon-backup-" + SimpleDateFormat("yyyyMMdd", Locale.US).format(Date()) + ".json") }) { Text("💾 Backup") }
+                    OutlinedButton(onClick = { backupLoader.launch(arrayOf("*/*")) }) { Text("📥 Restore") }
+                }
+                Text("🔎 Relink moved songs", fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
+                Text("Moved or renamed your music? This matches lost playlist and favourite entries by artist, title and duration, and shows what it found before changing anything.", fontSize = 12.sp, color = Muted)
+                OutlinedButton(enabled = !vm.relinkBusy && vm.loaded, onClick = { vm.scanRelink() }, modifier = Modifier.padding(top = 6.dp)) { Text(if (vm.relinkBusy) "Scanning…" else "🔎 Scan & relink") }
+            }
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(PinkTint).padding(12.dp)) {
                 Text("👯 Duplicate songs", fontWeight = FontWeight.Bold)
                 Text(vm.dupStatus ?: "Finds copies of the same song, shows where each one is stored and lets you delete the extras. Nothing is deleted until you confirm.", fontSize = 12.sp, color = Muted)
@@ -910,7 +1091,7 @@ fun DeleteSongHost(vm: AppVm) {
         vm.deleteTarget = null
     }
     if (song == null) return
-    var launched by remember(song) { mutableStateOf(false) }
+    var launched by rememberSaveable(song.key) { mutableStateOf(false) }
     if (launched) return
     AlertDialog(
         onDismissRequest = { vm.deleteTarget = null },
@@ -919,6 +1100,7 @@ fun DeleteSongHost(vm: AppVm) {
         dismissButton = { TextButton(onClick = { vm.deleteTarget = null }) { Text("Cancel") } },
         confirmButton = {
             TextButton(onClick = {
+                vm.releaseForDelete(listOf(song))
                 try {
                     if (android.os.Build.VERSION.SDK_INT >= 30) {
                         val pi = android.provider.MediaStore.createDeleteRequest(ctx.contentResolver, listOf(song.uri))
@@ -1010,5 +1192,62 @@ fun DuplicatesDialog(vm: AppVm, dismiss: () -> Unit) {
         text = { Text("The copies marked Delete will be removed from the phone. The suggested copy of each song stays. Android will ask you to confirm once more.") },
         confirmButton = { TextButton(onClick = { confirm = false; doDelete(sel) }) { Text("Delete", color = MelonRed) } },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } }
+    )
+}
+
+
+@Composable
+fun RelinkDialog(vm: AppVm, r: RelinkResult) {
+    val picked = remember(r) { mutableStateListOf<Int>().apply { addAll(r.items.indices.filter { r.items[it].confident }) } }
+    AlertDialog(
+        onDismissRequest = { vm.relink = null },
+        title = { Text("🔎 Relink results") },
+        text = { Column {
+            Text("Scanned ${r.scanned} songs: ${r.items.count { it.confident }} clear matches, ${r.items.count { !it.confident }} to check, ${r.notFound} not found.", fontSize = 13.sp)
+            Spacer(Modifier.height(8.dp))
+            LazyColumn(Modifier.heightIn(max = 340.dp)) {
+                itemsIndexed(r.items) { i, it ->
+                    Row(Modifier.fillMaxWidth().clickable { if (i in picked) picked.remove(i) else picked.add(i) }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(i in picked, { c -> if (c) picked.add(i) else picked.remove(i) })
+                        Column(Modifier.weight(1f)) {
+                            Text(it.label, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text("→ ${it.song.path ?: it.song.title}" + if (it.confident) "" else "  (check artist/duration)", fontSize = 11.sp, color = Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        } },
+        confirmButton = { TextButton(enabled = picked.isNotEmpty(), onClick = { vm.applyRelink(picked.map { r.items[it] }) }) { Text("Apply ${picked.size}") } },
+        dismissButton = { TextButton(onClick = { vm.relink = null }) { Text("Cancel") } }
+    )
+}
+
+/** Delete several selected songs at once: ask, then let Android confirm. */
+@Composable
+fun BulkDeleteHost(vm: AppVm, done: () -> Unit) {
+    val ctx = LocalContext.current
+    val list = vm.bulkDelete
+    var pending by remember { mutableStateOf<List<Song>>(emptyList()) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+        if (r.resultCode == Activity.RESULT_OK) vm.songsDeleted(pending, "song(s)")
+        vm.bulkDelete = null; done()
+    }
+    if (list == null) return
+    val ok = list.filter { vm.canDelete(it) }
+    AlertDialog(
+        onDismissRequest = { vm.bulkDelete = null },
+        title = { Text("🗑 Delete ${ok.size} song(s)?") },
+        text = { Text(if (ok.isEmpty()) "None of the selected items can be deleted from here." else "They will be deleted from this phone for good. Android will ask you to confirm once more.") },
+        dismissButton = { TextButton(onClick = { vm.bulkDelete = null }) { Text("Cancel") } },
+        confirmButton = { TextButton(enabled = ok.isNotEmpty(), onClick = {
+            pending = ok; vm.releaseForDelete(ok)
+            try {
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    val pi = android.provider.MediaStore.createDeleteRequest(ctx.contentResolver, ok.map { it.uri })
+                    vm.bulkDelete = emptyList() // hides this dialog, result arrives in the launcher
+                    launcher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+                } else { ok.forEach { ctx.contentResolver.delete(it.uri, null, null) }; vm.songsDeleted(ok, "song(s)"); vm.bulkDelete = null; done() }
+            } catch (e: Exception) { vm.message = "Could not delete: ${e.message}"; vm.bulkDelete = null }
+        }) { Text("Delete", color = MelonRed) } }
     )
 }

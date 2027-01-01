@@ -17,6 +17,7 @@ class ReorderFocus(val state: LazyListState) {
     var toTop = false; private set
     var toBottom = false; private set
     private var anchor = 0
+    fun clear() { key = null; toTop = false; toBottom = false }
     fun mark(k: String, top: Boolean = false, bottom: Boolean = false) {
         key = k; toTop = top; toBottom = bottom
         anchor = state.layoutInfo.visibleItemsInfo.firstOrNull { it.key == k }?.offset ?: 0

@@ -148,3 +148,55 @@ object Damage {
         } ?: false
     } catch (_: Exception) { false } // unreadable for another reason: do not accuse the file
 }
+
+// ---------------------------------------------------------------- backup + relink
+
+/** What we remember about a song so it can be found again after files were moved or renamed. */
+data class SongRef(val title: String, val artist: String?, val durMs: Long)
+
+object Relink {
+    private fun norm(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
+    private fun knownArtist(a: String?) = a?.takeIf { it.isNotBlank() && it != "Unknown artist" && it != "Opened file" }
+
+    fun refOf(e: M3uEntry): SongRef {
+        val t = e.title?.takeIf { it.isNotBlank() } ?: File(e.ref.replace('\\', '/')).nameWithoutExtension
+        val parts = t.split(" - ", limit = 2)
+        return if (parts.size == 2) SongRef(parts[1].trim(), parts[0].trim(), e.seconds * 1000L)
+        else SongRef(t.trim(), null, if (e.seconds > 0) e.seconds * 1000L else -1L)
+    }
+    fun refOf(s: Song) = SongRef(s.title, knownArtist(s.artist), s.durationMs)
+
+    /** Result: best song, whether it is a confident match, or null when nothing on the phone looks like it. */
+    fun find(ref: SongRef, songs: List<Song>): Pair<Song, Boolean>? {
+        val t = norm(ref.title); if (t.isEmpty()) return null
+        var c = songs.filter { norm(it.title) == t }
+        if (c.isEmpty()) return null
+        val a = knownArtist(ref.artist)?.let(::norm)
+        if (a != null) c.filter { norm(it.artist) == a }.takeIf { it.isNotEmpty() }?.let { c = it }
+        val durOk = if (ref.durMs > 0) c.filter { Math.abs(it.durationMs - ref.durMs) <= 2000 } else c
+        val pool = durOk.ifEmpty { c }
+        val best = if (ref.durMs > 0) pool.minByOrNull { Math.abs(it.durationMs - ref.durMs) }!! else pool.first()
+        val confident = durOk.isNotEmpty() && (durOk.size == 1 || (a != null && ref.durMs > 0 && durOk.count { Math.abs(it.durationMs - best.durationMs) <= 500 } == 1))
+        return best to confident
+    }
+}
+
+/** One entry that could be re-attached. playlist == null means a favourite (oldKey is its old key). */
+data class RelinkItem(
+    val playlist: String?, val index: Int, val oldKey: String,
+    val label: String, val song: Song, val confident: Boolean
+)
+data class RelinkResult(val items: List<RelinkItem>, val notFound: Int, val scanned: Int)
+
+object Search {
+    private fun n(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "").lowercase()
+    /** Every word must appear in title, artist or album, so "Artist A" also finds "Artist B feat. Artist A". Artist matches come first. */
+    fun filter(list: List<Song>, q: String): List<Song> {
+        val words = n(q).split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (words.isEmpty()) return list
+        val hits = list.filter { s -> val h = n(s.title + " " + s.artist + " " + s.album); words.all { it in h } }
+        val qn = n(q.trim())
+        return hits.sortedBy { if (n(s2(it)).contains(qn)) 0 else 1 }
+    }
+    private fun s2(s: Song) = s.artist
+}

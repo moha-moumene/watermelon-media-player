@@ -25,6 +25,13 @@ You can also **cast** to a TV or DLNA speaker (📡): play on the phone, the ren
 ### 🚗 Android Auto
 The car screen has the same four tabs as the phone app: **Songs, Folders, Lists** (with ❤️ favourite songs and your playlists) and **Radio** (❤️ favourite stations and your favourite countries), with play/pause/next/previous. The player screen also offers buttons for **shuffle, repeat, volume boost and stop**. While playing over Android Auto the app holds audio focus so the car opens its audio channel, yet it still ignores pause/duck requests so GPS voice never lowers the music. When Android Auto disconnects, playback **pauses automatically** instead of suddenly playing on the phone speaker. Because the app is not from the Play Store, enable it in Android Auto: open Android Auto settings, tap the **Version** line 10 times to unlock Developer settings, then turn on **Unknown sources**. Android Auto limits what a media app can show: a few tabs, lists and a handful of buttons, no free-form settings screen.
 
+### 🆕 New in 1.2
+- **Select several songs** (long-press), *Select all*, *Add all to playlist*, delete several at once
+- **Playlist editor**: full titles, ☰ drag handle to reorder, ⋮ menu for move to top / bottom
+- **Backup & restore** as one JSON file (playlists, favourites and their order, stars, radio favourites, settings); also reads plain .m3u. **Relink** finds moved songs by artist, title and duration
+- **Landscape layout** (side rail, two-column lists, two-column player) and a *Portrait only / Auto-rotate* setting
+- Search matches every word in title, artist or album, so "A feat. B" shows up when you search B
+
 ### 🎵 A complete player
 - Local library, **folders played as albums**, M3U playlists (create, reorder, import, export), ❤️ favourites
 - Equalizer with presets and bass boost, shuffle/repeat, sleep timer

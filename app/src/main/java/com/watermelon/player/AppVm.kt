@@ -7,6 +7,9 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 import android.webkit.MimeTypeMap
 import androidx.compose.runtime.*
 import androidx.lifecycle.AndroidViewModel
@@ -120,6 +123,11 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         m.localConfiguration?.uri ?: Uri.EMPTY, m.mediaMetadata.title?.toString() ?: "Audio",
         m.mediaMetadata.artist?.toString() ?: "", "", 0, m.mediaId
     )
+    var autoRotate by mutableStateOf(prefs.getBoolean("rotate", true)); private set
+    fun chooseAutoRotate(on: Boolean) { autoRotate = on; prefs.edit().putBoolean("rotate", on).apply() }
+    var relink by mutableStateOf<RelinkResult?>(null)
+    var relinkBusy by mutableStateOf(false); private set
+    var bulkDelete by mutableStateOf<List<Song>?>(null)
     var lastTab = prefs.getInt("tab", 0)
     fun saveTab(t: Int) { lastTab = t; prefs.edit().putInt("tab", t).apply() }
     private fun boostKey(s: Song?) = if (s?.key?.startsWith("radio:") == true) "boost:" + s.key.substringAfter("radio:").substringBefore('|') else "boost:songs"
@@ -152,6 +160,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         val list = withContext(Dispatchers.IO) { Library.scan(getApplication()) }
         Share.videos = withContext(Dispatchers.IO) { Library.scanVideos(getApplication()) }
         songs = list; Share.songs = list; Share.favs = favs; list.forEach { byKey[it.key] = it }; loaded = true; plVersion++
+        rememberFavMeta()
         val keys = list.map { it.key }.toSet()
         if (bad.any { it !in keys }) { bad = bad.filter { it in keys }.toSet(); saveBad() }
         if (prefs.getInt("scanCount", -1) != list.size) scanDamaged()
@@ -245,7 +254,15 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     fun toggleFav(s: Song) {
         favs = if (isFav(s)) favs - s.key else favs + s.key
         prefs.edit().putStringSet("favs", favs.toSet()).apply(); Share.favs = favs
+        if (isFav(s)) { val m = favMeta(); m.put(s.key, JSONArray().put(s.title).put(s.artist).put(s.durationMs)); prefs.edit().putString("favmeta", m.toString()).apply() }
         Layout.onChange?.invoke() // refresh the heart on the car / notification player
+    }
+    private fun favMeta(): JSONObject = runCatching { JSONObject(prefs.getString("favmeta", "{}")!!) }.getOrDefault(JSONObject())
+    /** Remember title/artist/duration of favourites (also ones made in older versions) so they can be relinked if the file moves. */
+    private fun rememberFavMeta() {
+        val m = favMeta(); var changed = false
+        for (k in favs) { val s = byKey[k] ?: continue; if (!m.has(k)) { m.put(k, JSONArray().put(s.title).put(s.artist).put(s.durationMs)); changed = true } }
+        if (changed) prefs.edit().putString("favmeta", m.toString()).apply()
     }
     /** Favourites toggled from Android Auto (another component writes the same preferences). */
     private val prefListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { sp, key ->
@@ -266,7 +283,19 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         unflag(listOf(s.key))
         for (i in player.mediaItemCount - 1 downTo 0) if (player.getMediaItemAt(i).mediaId == s.key) player.removeMediaItem(i)
         message = "Deleted \"${s.title}\""
+        afterDelete(setOf(s.key))
+    }
+    /** Update the lists at once (no wait for the media scanner) and avoid a full damaged-file rescan of the whole library. */
+    private fun afterDelete(keys: Set<String>) {
+        songs = songs.filter { it.key !in keys }; Share.songs = songs
+        prefs.edit().putInt("scanCount", songs.size).apply()
+        plVersion++
         loadLibrary()
+    }
+    /** Stop the player holding a song that is about to be deleted. */
+    fun releaseForDelete(list: List<Song>) {
+        val keys = list.map { it.key }.toSet()
+        for (i in player.mediaItemCount - 1 downTo 0) if (player.getMediaItemAt(i).mediaId in keys) player.removeMediaItem(i)
     }
 
     // ---- duplicate songs
@@ -279,15 +308,148 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         dupStatus = if (l.isEmpty()) "No duplicates found (${songs.size} songs checked)" else "${l.size} duplicate group(s) found"
     }
     /** Called after Android confirmed the deletion of these files. */
-    fun songsDeleted(list: List<Song>) {
+    fun songsDeleted(list: List<Song>, what: String = "duplicate song(s)") {
         val keys = list.map { it.key }.toSet()
         favs = favs - keys; prefs.edit().putStringSet("favs", favs.toSet()).apply(); Share.favs = favs
         unflag(keys)
         for (i in player.mediaItemCount - 1 downTo 0) if (player.getMediaItemAt(i).mediaId in keys) player.removeMediaItem(i)
-        message = "Deleted ${list.size} duplicate song(s)"
+        message = "Deleted ${list.size} $what"
         duplicates = duplicates.map { g -> DupGroup(g.songs.filter { it.key !in keys }, g.keep, g.sizes) }.filter { it.songs.size > 1 }
         dupStatus = if (duplicates.isEmpty()) "No duplicates left" else "${duplicates.size} duplicate group(s) found"
-        loadLibrary()
+        afterDelete(keys)
+    }
+
+    // ---- backup / restore / relink (one JSON file)
+    private val backupStringKeys = listOf("radioFavUrls", "radioFavCc", "radioActiveCc", "favOrder", "ratings", "style", "out")
+    private val backupBoolKeys = listOf("rotate", "ignoreFocus")
+    private fun entryJson(e: M3uEntry): JSONObject {
+        val ref = Relink.refOf(e)
+        return JSONObject().put("ref", e.ref).put("title", ref.title).put("artist", ref.artist ?: JSONObject.NULL).put("seconds", e.seconds)
+    }
+    fun backupJson(): String {
+        val root = JSONObject().put("app", "watermelon").put("version", 3).put("appVersion", versionName).put("created", System.currentTimeMillis())
+        val pls = JSONObject()
+        for (n in store.names()) pls.put(n, JSONArray().also { a -> store.read(n).forEach { a.put(entryJson(it)) } })
+        root.put("playlists", pls)
+        val meta = favMeta()
+        val order = favSongs.map { it.key } + favs.filter { k -> favSongs.none { it.key == k } }
+        root.put("favourites", JSONArray().also { a -> order.forEach { k ->
+            val m = meta.optJSONArray(k)
+            a.put(JSONObject().put("ref", k).put("title", m?.optString(0) ?: byKey[k]?.title ?: File(k).nameWithoutExtension)
+                .put("artist", m?.optString(1) ?: byKey[k]?.artist ?: "").put("durationMs", m?.optLong(2) ?: byKey[k]?.durationMs ?: 0L))
+        } })
+        root.put("radioFavourites", JSONArray(radioFavs.toList()))
+        val st = JSONObject()
+        backupStringKeys.forEach { k -> prefs.getString(k, null)?.let { st.put(k, it) } }
+        backupBoolKeys.forEach { k -> if (prefs.contains(k)) st.put(k, prefs.getBoolean(k, false)) }
+        root.put("settings", st)
+        return root.toString(2)
+    }
+    fun createBackup(uri: Uri) = viewModelScope.launch {
+        val ok = withContext(Dispatchers.IO) { runCatching {
+            getApplication<Application>().contentResolver.openOutputStream(uri, "wt")!!.use { it.write(backupJson().toByteArray()) }
+        }.isSuccess }
+        message = if (ok) "Backup saved: ${store.names().size} playlists, ${favs.size} favourites" else "Backup failed"
+    }
+    /** Accepts our JSON backup (any version) and plain .m3u playlist files. */
+    fun restoreBackup(uri: Uri) = viewModelScope.launch {
+        val res = withContext(Dispatchers.IO) { runCatching {
+            val app = getApplication<Application>()
+            val text = app.contentResolver.openInputStream(uri)!!.use { it.readBytes().toString(Charsets.UTF_8) }.trim().removePrefix("\uFEFF")
+            if (!text.startsWith("{")) {
+                val nm = app.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getColumnIndex(OpenableColumns.DISPLAY_NAME).takeIf { it >= 0 }?.let { c.getString(it) } else null
+                }?.substringBeforeLast('.') ?: "Restored"
+                val entries = M3u.parse(text); require(entries.isNotEmpty())
+                store.write(store.clean(nm), entries); return@runCatching 1 to 0
+            }
+            val root = JSONObject(text); require(root.optString("app") == "watermelon")
+            var pl = 0
+            root.optJSONObject("playlists")?.let { o -> o.keys().forEach { n ->
+                val a = o.getJSONArray(n)
+                store.write(store.clean(n), (0 until a.length()).map { i ->
+                    val j = a.optJSONObject(i)
+                    if (j == null) M3uEntry(a.getString(i), null, -1)
+                    else M3uEntry(j.optString("ref", j.optString("path")), (j.optString("artist").takeIf { it.isNotBlank() && it != "null" }?.let { it + " - " } ?: "") + j.optString("title"), j.optInt("seconds", -1)) })
+                pl++ } }
+            val meta = favMeta(); val newFavs = favs.toMutableSet(); var fv = 0; val order = ArrayList<String>()
+            root.optJSONArray("favourites")?.let { a -> for (i in 0 until a.length()) {
+                val j = a.optJSONObject(i) ?: JSONObject().put("ref", a.getString(i))
+                val k = j.getString("ref"); newFavs += k; order += k; fv++
+                meta.put(k, JSONArray().put(j.optString("title")).put(j.optString("artist")).put(j.optLong("durationMs"))) } }
+            val e = prefs.edit().putStringSet("favs", newFavs).putString("favmeta", meta.toString())
+            if (order.isNotEmpty()) e.putString("favOrder", order.joinToString("\n"))
+            root.optJSONArray("radioFavourites")?.let { a -> e.putStringSet("radioFavs", radioFavs + (0 until a.length()).map { a.getString(it) }) }
+            root.optJSONObject("settings")?.let { st ->
+                backupStringKeys.filter { it != "favOrder" }.forEach { k -> if (st.has(k)) e.putString(k, st.getString(k)) }
+                backupBoolKeys.forEach { k -> if (st.has(k)) e.putBoolean(k, st.getBoolean(k)) }
+            }
+            e.apply()
+            pl to fv
+        }.getOrNull() }
+        refreshPl()
+        if (res == null) { message = "That file is not a Watermelon backup or M3U playlist"; return@launch }
+        reloadFromPrefs()
+        message = "Restored ${res.first} playlists and ${res.second} favourites"
+        scanRelink()
+    }
+    /** Re-read the settings a restore may have changed. */
+    private fun reloadFromPrefs() {
+        favs = prefs.getStringSet("favs", emptySet())!!.toSet(); Share.favs = favs
+        favOrder = prefs.getString("favOrder", "")!!.lines().filter { it.isNotBlank() }
+        radioFavs = prefs.getStringSet("radioFavs", emptySet())!!.toSet()
+        ratings = prefs.getString("ratings", "")!!.lineSequence().mapNotNull { l -> l.split('\t').takeIf { it.size == 2 }?.let { it[0] to (it[1].toIntOrNull() ?: 0) } }.filter { it.second in 1..5 }.toMap()
+        autoRotate = prefs.getBoolean("rotate", true)
+        runCatching { style = UiStyle.valueOf(prefs.getString("style", "CLASSIC")!!) }
+        ccList("radioFavCc")?.let { favCountries = it }
+        ccList("radioActiveCc")?.let { activeCountries = it.toSet() }
+    }
+    /** Find playlist entries and favourites whose file is gone and match them to songs on the phone. */
+    fun scanRelink() = viewModelScope.launch {
+        relinkBusy = true
+        val all = songs; val meta = favMeta()
+        val r = withContext(Dispatchers.Default) {
+            val items = ArrayList<RelinkItem>(); var missing = 0
+            val paths = all.map { it.key }.toHashSet()
+            for (n in store.names()) {
+                val e = store.read(n); val res = M3u.resolve(e, all)
+                e.forEachIndexed { i, en ->
+                    if (res[i] != null && en.ref in paths) return@forEachIndexed
+                    if (res[i] != null) { items += RelinkItem(n, i, en.ref, "$n: " + (en.title ?: en.ref), res[i]!!, true); return@forEachIndexed }
+                    val ref = Relink.refOf(en)
+                    val f = Relink.find(ref, all)
+                    if (f == null) missing++ else items += RelinkItem(n, i, en.ref, "$n: " + (en.title ?: ref.title), f.first, f.second)
+                }
+            }
+            for (k in favs) {
+                if (k in paths) continue
+                val m = meta.optJSONArray(k)
+                val ref = SongRef(m?.optString(0) ?: File(k).nameWithoutExtension, m?.optString(1)?.takeIf { it.isNotBlank() }, m?.optLong(2) ?: -1L)
+                val f = Relink.find(ref, all)
+                if (f == null) missing++ else items += RelinkItem(null, 0, k, "❤️ " + ((ref.artist?.let { "$it - " } ?: "") + ref.title), f.first, f.second)
+            }
+            RelinkResult(items, missing, all.size)
+        }
+        relinkBusy = false
+        if (r.items.isEmpty() && r.notFound == 0) message = "Everything is linked, nothing to fix" else relink = r
+    }
+    fun applyRelink(picked: List<RelinkItem>) {
+        val byPl = picked.filter { it.playlist != null }.groupBy { it.playlist!! }
+        for ((n, its) in byPl) { val e = store.read(n).toMutableList(); its.forEach { if (it.index in e.indices) e[it.index] = M3u.entryFor(it.song) }; store.write(n, e) }
+        val favItems = picked.filter { it.playlist == null }
+        if (favItems.isNotEmpty()) {
+            val nf = favs.toMutableSet(); val meta = favMeta(); val ord = favOrder.toMutableList(); val rt = ratings.toMutableMap()
+            favItems.forEach { fi ->
+                nf.remove(fi.oldKey); nf.add(fi.song.key); meta.remove(fi.oldKey)
+                meta.put(fi.song.key, JSONArray().put(fi.song.title).put(fi.song.artist).put(fi.song.durationMs))
+                val oi = ord.indexOf(fi.oldKey); if (oi >= 0) ord[oi] = fi.song.key
+                rt.remove(fi.oldKey)?.let { rt[fi.song.key] = it }
+            }
+            favs = nf; Share.favs = nf; favOrder = ord; ratings = rt
+            prefs.edit().putStringSet("favs", nf).putString("favmeta", meta.toString()).putString("favOrder", ord.joinToString("\n"))
+                .putString("ratings", rt.entries.joinToString("\n") { "${it.key}\t${it.value}" }).apply()
+        }
+        refreshPl(); relink = null; message = "Relinked ${picked.size} songs"
     }
 
     // ---- dialogue ducking (microphone hears the passengers talking, music goes down a bit)
@@ -410,7 +572,13 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     private fun refreshPl() { playlists = store.names(); plVersion++ }
     fun createPlaylist(name: String): String { val n = store.clean(name); if (n !in store.names()) store.write(n, emptyList()); refreshPl(); return n }
     fun addToPlaylist(name: String, s: Song) { store.write(name, store.read(name) + M3u.entryFor(s)); refreshPl() }
-    fun addAllToPlaylist(name: String, list: List<Song>) { store.write(name, store.read(name) + list.map(M3u::entryFor)); refreshPl(); message = "Added ${list.size} to \"$name\"" }
+    fun addAllToPlaylist(name: String, list: List<Song>) {
+        val cur = store.read(name); val have = cur.map { it.ref }.toHashSet()
+        val fresh = list.filter { have.add(it.key) }
+        store.write(name, cur + fresh.map(M3u::entryFor)); refreshPl()
+        val dup = list.size - fresh.size
+        message = "Added ${fresh.size} to \"$name\"" + if (dup > 0) " ($dup already there)" else ""
+    }
     /** Folders that directly contain audio files (an "album" = one folder), sorted by name. */
     fun folders(): List<Pair<String, List<Song>>> = songs.filter { it.path != null }
         .groupBy { it.path!!.substringBeforeLast('/') }
@@ -421,6 +589,10 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         val l = store.read(name).toMutableList(); val j = (idx + delta).coerceIn(0, (l.size - 1).coerceAtLeast(0))
         if (idx !in l.indices || j == idx) return
         l.add(j, l.removeAt(idx)); store.write(name, l); refreshPl()
+    }
+    fun moveToEdge(name: String, idx: Int, top: Boolean) {
+        val l = store.read(name).toMutableList(); if (idx !in l.indices) return
+        val e = l.removeAt(idx); if (top) l.add(0, e) else l.add(e); store.write(name, l); refreshPl()
     }
     fun deletePlaylist(name: String) { store.delete(name); refreshPl() }
     fun readPlaylist(name: String): List<Pair<M3uEntry, Song?>> {

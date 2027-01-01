@@ -21,7 +21,7 @@ fun main() {
         Window(
             onCloseRequest = { state.shutdown(); exitApplication(); exitProcess(0) },
             title = "Watermelon Media Player",
-            icon = painterResource("ic_watermelon.xml"),
+            icon = painterResource("ic_watermelon.png"),
             state = rememberWindowState(size = DpSize(1000.dp, 700.dp))
         ) {
             WatermelonTheme { WatermelonApp(state) }

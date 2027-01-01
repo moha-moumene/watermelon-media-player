@@ -35,7 +35,7 @@ fun WatermelonApp(st: AppState) {
         snackbarHost = { SnackbarHost(snack) },
         topBar = {
             Row(Modifier.fillMaxWidth().background(MelonRed).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Image(painterResource("ic_watermelon.xml"), null, Modifier.size(34.dp))
+                Image(painterResource("ic_watermelon.png"), null, Modifier.size(34.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("Watermelon", color = Color.White, fontWeight = FontWeight.Black, fontSize = 20.sp)
                 Text(" Media Player", color = Color(0xFFFFD6DB), fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
