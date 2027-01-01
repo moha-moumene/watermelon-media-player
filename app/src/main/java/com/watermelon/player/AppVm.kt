@@ -18,7 +18,9 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 
 enum class Output { PHONE, DLNA, BOTH }
@@ -291,6 +293,21 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         prefs.edit().putInt("scanCount", songs.size).apply()
         plVersion++
         loadLibrary()
+    }
+    /** Delete files ourselves (all-files access). Runs off the main thread with a time limit, so a stuck storage call can never freeze the app. */
+    fun deleteFilesDirect(list: List<Song>, single: Boolean) {
+        message = "Deleting…"
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            val job = viewModelScope.async(Dispatchers.IO) { deleteDirect(ctx, list) }
+            val gone = withTimeoutOrNull(20_000) { job.await() }
+            when {
+                gone == null -> message = "Android's storage is not answering, so the delete is still pending. If it never finishes, restart the phone."
+                gone.isEmpty() -> message = "Could not delete" + if (single) " \"${list.first().title}\"" else " the selected songs"
+                single -> songDeleted(gone.first())
+                else -> songsDeleted(gone, "song(s)")
+            }
+        }
     }
     /** Stop the player holding a song that is about to be deleted. */
     fun releaseForDelete(list: List<Song>) {
