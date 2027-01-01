@@ -201,11 +201,12 @@ fun SongsTab(vm: AppVm, allSongs: List<Song>, searchable: Boolean, requestAccess
     var saveFavs by remember { mutableStateOf(false) }
     var plName by remember { mutableStateOf("") }
     var minStars by rememberSaveable { mutableIntStateOf(1) }
+    val artistGroups = remember(allSongs) { Artists.group(allSongs) }
     val list = remember(allSongs, mode, opened, minStars, vm.ratings) {
         when {
             searchable && mode == 3 -> allSongs.filter { vm.rating(it) >= minStars }.sortedByDescending { vm.rating(it) }
             !searchable || opened == null -> allSongs
-            mode == 1 -> allSongs.filter { it.artist == opened }
+            mode == 1 -> artistGroups[opened] ?: emptyList()
             mode == 2 -> allSongs.filter { it.album == opened }
             else -> allSongs
         }
@@ -214,8 +215,8 @@ fun SongsTab(vm: AppVm, allSongs: List<Song>, searchable: Boolean, requestAccess
     SideEffect { if (!(searchable && (mode == 1 || mode == 2) && opened == null)) sel.pool = shown }
     if (searchable && (mode == 1 || mode == 2) && opened == null) {
         // Group list: artists, or albums with their artist.
-        val groups = remember(allSongs, mode) {
-            if (mode == 1) allSongs.groupBy { it.artist }.map { (k, v) -> Triple(k, k, "${v.size} songs") }
+        val groups = remember(allSongs, mode, artistGroups) {
+            if (mode == 1) artistGroups.map { (k, v) -> Triple(k, k, "${v.size} songs") }
             else allSongs.filter { it.album.isNotBlank() }.groupBy { it.album }.map { (k, v) ->
                 val artists = v.map { it.artist }.distinct()
                 val by = if (artists.size == 1) artists[0] else "Various artists"

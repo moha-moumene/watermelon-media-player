@@ -201,3 +201,44 @@ object Search {
     }
     private fun s2(s: Song) = s.artist
 }
+
+/** Splits "A feat. B & C" style artist fields so every artist gets ONE group holding all their songs, collaborations included. */
+object Artists {
+    private val protectedNames = listOf("tyler, the creator", "earth, wind & fire", "earth, wind and fire", "ac/dc", "crosby, stills & nash", "crosby, stills, nash & young", "emerson, lake & palmer", "blood, sweat & tears")
+    // Always a separator between artists.
+    private val hard = Regex("""\s*(?:;|/|,|\s+feat\.?\s+|\s+ft\.?\s+|\s+featuring\s+|\s+with\s+|\s+x\s+|\s+vs\.?\s+|\s+\+\s+)\s*""", RegexOption.IGNORE_CASE)
+    // Only a separator when one side is an artist that also appears alone in the library ("Simon & Garfunkel" stays whole).
+    private val soft = Regex("""\s+(?:&|and)\s+""", RegexOption.IGNORE_CASE)
+    private fun key(s: String) = s.trim().lowercase()
+
+    private fun hardSplit(a: String): List<String> {
+        if (protectedNames.any { key(a) == it }) return listOf(a.trim())
+        return a.split(hard).map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { listOf(a.trim()) }
+    }
+
+    fun split(artist: String, known: Set<String>): List<String> {
+        val parts = hardSplit(artist)
+        val out = ArrayList<String>()
+        parts.forEachIndexed { i, p ->
+            val sides = p.split(soft).map { it.trim() }.filter { it.isNotEmpty() }
+            val listEnd = parts.size > 1 && i == parts.lastIndex        // "A, B & C": the last & closes the list
+            if (sides.size > 1 && (listEnd || sides.any { key(it) in known })) out += sides else out += p
+        }
+        return out.distinctBy { key(it) }
+    }
+
+    /** group name -> songs. A song appears once in the group of each of its artists. */
+    fun group(songs: List<Song>): Map<String, List<Song>> {
+        val fields = songs.map { it.artist }.distinct()
+        // artists that appear on their own (no separators): used to decide about "&" / "and"
+        val known = fields.filter { hardSplit(it).size == 1 && !soft.containsMatchIn(it) }.map(::key).toSet()
+        val names = HashMap<String, HashMap<String, Int>>() // key -> spelling -> count
+        val byKey = LinkedHashMap<String, MutableList<Song>>()
+        for (s in songs) for (a in split(s.artist, known)) {
+            val k = key(a)
+            names.getOrPut(k) { HashMap() }.merge(a, 1, Int::plus)
+            byKey.getOrPut(k) { ArrayList() } += s
+        }
+        return byKey.entries.associate { (k, v) -> (names[k]!!.maxByOrNull { it.value }!!.key) to v.distinctBy { it.key } }
+    }
+}
