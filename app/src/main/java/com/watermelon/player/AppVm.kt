@@ -114,7 +114,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
             if (radioOnDlna != null) stopRadioDlna()
             if (expired) message = "DLNA sharing stopped (time limit reached). The phone still plays locally."
         }
-        State.badSong = { k -> flagBad(k) }
+        State.badSong = { k -> onPlaybackFailed(k) }
         Ducker.onTalking = { duckTalking = it }
         PlayerHolder.baseVolume = 1f; player.volume = PlayerHolder.duck // a previous cast session (DLNA only) may have left the shared player muted
         syncRadioShare()
@@ -165,13 +165,51 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         rememberFavMeta()
         val keys = list.map { it.key }.toSet()
         if (bad.any { it !in keys }) { bad = bad.filter { it in keys }.toSet(); saveBad() }
-        if (prefs.getInt("scanCount", -1) != list.size) scanDamaged()
+        if (prefs.getInt("scanCount", -1) != list.size) scanDamaged() else revalidateBad()
     }
 
     // ---- damaged / unfinished songs
     private fun saveBad() = prefs.edit().putStringSet("bad", bad).apply()
     fun isBad(s: Song) = s.key in bad
     val badSongs get() = songs.filter { it.key in bad }
+    /** A song failed to play. Decide why before blaming the file: gone (deleted/moved) -> forget it everywhere; really damaged -> flag; otherwise a passing error, do nothing. */
+    fun onPlaybackFailed(key: String) {
+        val s = byKey[key]
+        viewModelScope.launch {
+            val verdict = withContext(Dispatchers.IO) {
+                val path = s?.path ?: key.takeIf { it.startsWith("/") }
+                when {
+                    path != null && !File(path).exists() -> 1
+                    s != null && Damage.isDamaged(getApplication(), s.uri) -> 2
+                    else -> 0
+                }
+            }
+            when (verdict) { 1 -> purgeSongs(setOf(key)); 2 -> flagBad(key) }
+        }
+    }
+    /** Forget songs that no longer exist: playlists, favourites (and their order), stars, damaged flags and the play queue. */
+    fun purgeSongs(keys: Set<String>) {
+        if (keys.isEmpty()) return
+        for (n in store.names()) { val e = store.read(n); val f = e.filter { it.ref !in keys }; if (f.size != e.size) store.write(n, f) }
+        favs = favs - keys; favOrder = favOrder.filter { it !in keys }
+        ratings = ratings - keys
+        val meta = favMeta(); keys.forEach { meta.remove(it) }
+        prefs.edit().putStringSet("favs", favs.toSet()).putString("favOrder", favOrder.joinToString("\n")).putString("favmeta", meta.toString())
+            .putString("ratings", ratings.entries.joinToString("\n") { "${it.key}\t${it.value}" }).apply()
+        Share.favs = favs
+        unflag(keys)
+        for (i in player.mediaItemCount - 1 downTo 0) if (player.getMediaItemAt(i).mediaId in keys) player.removeMediaItem(i)
+        songs = songs.filter { it.key !in keys }; Share.songs = songs
+        refreshPl()
+    }
+    /** Songs flagged as damaged are checked again: a flag set while storage was busy or by an old error must not block playback. */
+    private fun revalidateBad() {
+        val flagged = bad.toList(); if (flagged.isEmpty()) return
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) { flagged.filter { k -> byKey[k]?.let { !Damage.isDamaged(getApplication(), it.uri) } == true } }
+            if (ok.isNotEmpty()) unflag(ok)
+        }
+    }
     fun flagBad(key: String) { if (key !in bad && !key.startsWith("radio:")) { bad = bad + key; saveBad() } }
     fun unflag(keys: Collection<String>) { bad = bad - keys.toSet(); saveBad() }
     fun scanDamaged() {
@@ -289,9 +327,8 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     }
     /** Update the lists at once (no wait for the media scanner) and avoid a full damaged-file rescan of the whole library. */
     private fun afterDelete(keys: Set<String>) {
-        songs = songs.filter { it.key !in keys }; Share.songs = songs
+        purgeSongs(keys)
         prefs.edit().putInt("scanCount", songs.size).apply()
-        plVersion++
         loadLibrary()
     }
     /** Delete files ourselves (all-files access). Runs off the main thread with a time limit, so a stuck storage call can never freeze the app. */
